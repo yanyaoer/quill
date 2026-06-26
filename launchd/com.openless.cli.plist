@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!--
+    OpenLess CLI LaunchAgent / LaunchControl plist.
+
+    安装前请确保 openless-cli 已复制到 /usr/local/bin/openless-cli，或把
+    ProgramArguments 的第一项改成你的实际二进制绝对路径。
+
+    自定义触发键：修改 EnvironmentVariables.OPENLESS_HOTKEY。
+    可选值：right-command, left-command, right-option, left-option,
+           right-control, left-control
+  -->
+  <key>Label</key>
+  <string>com.openless.cli</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/openless-cli</string>
+    <string>--locale</string>
+    <string>zh-CN</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- 默认长按右 Cmd 开始录音，松开后 Apple SpeechAnalyzer 识别并粘贴。 -->
+    <key>OPENLESS_HOTKEY</key>
+    <string>right-command</string>
+  </dict>
+
+  <!-- 登录后自动启动，并在异常退出后自动拉起。 -->
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+
+  <!-- Event tap / 剪贴板 / Cmd+V 需要运行在用户 Aqua session，不能作为系统 LaunchDaemon。 -->
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+
+  <key>StandardOutPath</key>
+  <string>/tmp/openless-cli.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/openless-cli.err.log</string>
+</dict>
+</plist>
