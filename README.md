@@ -34,7 +34,6 @@
 ## 构建
 
 ```bash
-cd macos-cli
 swift build -c release
 ```
 
@@ -49,7 +48,6 @@ swift build -c release
 推荐使用内置子命令：
 
 ```bash
-cd macos-cli
 swift build -c release
 sudo .build/release/openless-cli install
 ```
@@ -69,7 +67,7 @@ sudo .build/release/openless-cli install
 
 - 识别语言：`zh-CN`
 - 触发键：`right-command`（右 Cmd）
-- 组合键：右 Cmd + Shift → 触发 `post-exec`（默认 `agy` 翻译）
+- 组合键：右 Cmd + Shift → 走默认 backend（Apple Translation，zh-CN → en-US）
 - 登录后自动启动：`RunAtLoad = true`
 - 异常退出后自动拉起：`KeepAlive = true`
 
@@ -189,7 +187,7 @@ openless-cli --post-exec "agy -p 'Translate the following Chinese to natural nat
 ```
 [post-exec:apple] elapsed=120ms        # Apple Translation 耗时
 [post-exec:apple] hello there          # 输出结果
-[post-exec:gemini:gemini-2.5-flash-lite] elapsed=1342ms
+[post-exec:gemini] elapsed=1342ms
 [post-exec:command] 执行：agy -p '...'
 [shell] start pid=NNNN                 # 子进程启动
 [shell] exit=0 elapsed=7.79s ...
@@ -237,7 +235,7 @@ openless-cli --once /path/to/test.wav --locale zh-CN
 通常直接用 `openless-cli install` 即可。仓库也提供可直接导入 LaunchControl 的模板：
 
 ```text
-macos-cli/launchd/com.openless.cli.plist
+launchd/com.openless.cli.plist
 ```
 
 默认配置：
@@ -251,7 +249,6 @@ macos-cli/launchd/com.openless.cli.plist
 手动安装示例：
 
 ```bash
-cd macos-cli
 swift build -c release
 sudo cp .build/release/openless-cli /usr/local/bin/openless-cli
 mkdir -p ~/Library/LaunchAgents
