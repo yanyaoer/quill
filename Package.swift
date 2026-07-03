@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "OpenLessCLI",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS("26.0")],
     products: [
         .executable(name: "openless-cli", targets: ["OpenLessCLI"]),
     ],

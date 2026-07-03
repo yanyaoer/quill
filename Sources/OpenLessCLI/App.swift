@@ -1,0 +1,206 @@
+import AppKit
+import ApplicationServices
+import Foundation
+
+// MARK: - CLI（仅调试入口；常规配置见 Settings + 菜单栏）
+
+struct CLIOptions {
+    var onceAudioPath: String?
+    var localeOverride: String?
+}
+
+enum CLIError: Error, CustomStringConvertible {
+    case help
+    case invalidArgument(String)
+
+    var description: String {
+        switch self {
+        case .help:
+            return Self.usage
+        case .invalidArgument(let message):
+            return "参数错误：\(message)\n\n\(Self.usage)"
+        }
+    }
+
+    static let usage = """
+    OpenLess — macOS 菜单栏长按快捷键听写（Apple SpeechAnalyzer）
+
+    用法：
+      openless-cli [--locale <id>] [--once /path/audio.wav]
+
+    Options:
+      --once <path>   识别一个音频文件后退出（调试 / 预热权限与语言资源）
+      --locale <id>   本次运行的识别语言覆盖，例如 zh-CN、en-US
+      --help, -h      显示帮助
+
+    配置持久化在 UserDefaults（菜单栏或 defaults write 均可改）：
+      defaults write com.openless.cli hotkey right-command   # 触发键
+      defaults write com.openless.cli locale zh-CN           # 识别语言（兼源语言）
+      defaults write com.openless.cli backend apple          # +Shift: apple|gemini|command|none
+      defaults write com.openless.cli translateTarget en-US  # Apple 翻译目标语言
+      defaults write com.openless.cli geminiModel \(Settings.defaultGeminiModel)
+      defaults write com.openless.cli geminiThinking -int 0  # 0=minimal, -1=dynamic, N=token 预算
+      defaults write com.openless.cli geminiPrompt '... $1 ...'
+      defaults write com.openless.cli postExecCommand '... $1 ...'
+      Gemini API key 存 Keychain：菜单栏 → 设置 Gemini API Key…
+
+    权限：
+      麦克风、语音识别、辅助功能。缺哪项菜单栏状态行会提示，授权后自动就绪。
+    """
+}
+
+func parseArguments(_ args: [String]) throws -> CLIOptions {
+    var options = CLIOptions()
+    var i = 1
+    while i < args.count {
+        switch args[i] {
+        case "--help", "-h":
+            throw CLIError.help
+        case "--locale":
+            i += 1
+            guard i < args.count else { throw CLIError.invalidArgument("--locale 需要一个值") }
+            options.localeOverride = args[i]
+        case "--once":
+            i += 1
+            guard i < args.count else { throw CLIError.invalidArgument("--once 需要音频文件路径") }
+            options.onceAudioPath = args[i]
+        default:
+            throw CLIError.invalidArgument("未知参数：\(args[i])")
+        }
+        i += 1
+    }
+    return options
+}
+
+// MARK: - Runtime
+
+struct RuntimeError: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
+}
+
+// MARK: - App
+
+@main
+struct OpenLessApp {
+    static func main() {
+        let options: CLIOptions
+        do {
+            options = try parseArguments(CommandLine.arguments)
+        } catch CLIError.help {
+            print(CLIError.usage)
+            return
+        } catch {
+            fputs("\(error)\n", stderr)
+            Foundation.exit(2)
+        }
+
+        // 菜单栏/胶囊窗口需要 NSApplication + 主 run loop 服务。
+        // .accessory：无 Dock 图标（.app 形态由 LSUIElement 静态声明，裸二进制靠这里）；
+        // CGEvent.tapCreate 的 source 挂在 CFRunLoopGetMain，由 app.run() 一并驱动。
+        let app = NSApplication.shared
+        let delegate = AppDelegate(options: options)
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let options: CLIOptions
+    private var statusMenu: StatusMenuController?
+    private var capsule: CapsuleController?
+    private var daemon: DictationDaemon?
+    private var monitor: HotkeyMonitor?
+
+    init(options: CLIOptions) {
+        self.options = options
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Task { @MainActor in
+            await bootstrap()
+        }
+    }
+
+    @MainActor
+    private func bootstrap() async {
+        // --once：文件识别调试模式，不需要菜单栏/麦克风/辅助功能，保持 exit 语义方便脚本化。
+        if let once = options.onceAudioPath {
+            guard await PermissionHelper.ensureSpeechRecognitionPermission() else {
+                fputs("未获得语音识别权限。请到 系统设置 → 隐私与安全性 → 语音识别 授权。\n", stderr)
+                Foundation.exit(1)
+            }
+            do {
+                let locale = options.localeOverride ?? Settings.locale
+                let text = try await AppleSpeechAnalyzerASR(localeIdentifier: locale).transcribe(file: URL(fileURLWithPath: once))
+                print(text)
+                Foundation.exit(0)
+            } catch {
+                fputs("识别失败：\(error)\n", stderr)
+                Foundation.exit(1)
+            }
+        }
+
+        let menu = StatusMenuController()
+        statusMenu = menu
+
+        // 权限缺失不 exit：登录项没有 launchd KeepAlive 的拉起语义，
+        // 改为菜单栏提示 + 轮询，用户到系统设置授权后自动就绪。
+        while !(await PermissionHelper.ensureSpeechRecognitionPermission()) {
+            menu.setState(.blocked("缺语音识别权限 — 系统设置 → 隐私与安全性"))
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+        while !(await PermissionHelper.ensureMicrophonePermission()) {
+            menu.setState(.blocked("缺麦克风权限 — 系统设置 → 隐私与安全性"))
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+
+        let capsule = CapsuleController()
+        self.capsule = capsule
+        let monitor = HotkeyMonitor()
+        self.monitor = monitor
+
+        let daemon = DictationDaemon(
+            capsule: capsule,
+            localeOverride: options.localeOverride,
+            onState: { [weak menu] state in
+                Task { @MainActor in
+                    switch state {
+                    case .idle: menu?.setState(.idle)
+                    case .recording: menu?.setState(.recording)
+                    case .processing: menu?.setState(.processing)
+                    }
+                }
+            }
+        )
+        self.daemon = daemon
+
+        Task { await daemon.run(events: monitor.events) }
+
+        // 辅助功能监督循环：启动期等待授权；运行期被撤销时停掉 event tap 进 blocked，
+        // 重新授权后自动重建 tap 恢复（登录项没有 launchd 拉起语义，全靠进程内自愈）。
+        PermissionHelper.requestAccessibilityPrompt()
+        var tapRunning = false
+        while true {
+            let trusted = AXIsProcessTrusted()
+            if trusted && !tapRunning {
+                do {
+                    try monitor.start()
+                    tapRunning = true
+                    menu.setState(.idle)
+                    print("OpenLess 已就绪。长按 \(Settings.hotkey.rawValue) 录音（\(options.localeOverride ?? Settings.locale)），+Shift 走 \(Settings.backendKind.menuTitle)。")
+                } catch {
+                    menu.setState(.blocked("缺辅助功能权限 — 系统设置 → 辅助功能"))
+                }
+            } else if !trusted {
+                if tapRunning {
+                    monitor.stop()
+                    tapRunning = false
+                }
+                menu.setState(.blocked("缺辅助功能权限 — 系统设置 → 辅助功能"))
+            }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+    }
+}

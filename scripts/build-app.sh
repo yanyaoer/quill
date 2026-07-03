@@ -1,0 +1,27 @@
+#!/bin/bash
+# 组装 OpenLess.app —— SwiftPM 不能直接产出 .app bundle。
+#
+# 用法：
+#   CODESIGN_ID="OpenLess Dev" ./scripts/build-app.sh # 稳定自签证书（强烈推荐）
+#   ./scripts/build-app.sh                            # ad-hoc 签名（仅一次性试用）
+#
+# ad-hoc 签名没有稳定身份，每次重新构建后：
+#   1. 辅助功能授权失效，需到系统设置重新勾选；
+#   2. Keychain 里的 Gemini key 因 ACL 绑定旧签名而读不出（弹密码框/静默降级）。
+# 一次性创建自签证书即可两者全免：钥匙串访问 → 证书助理 → 创建证书 →
+#   名称 "OpenLess Dev"，证书类型选「代码签名」，存入登录钥匙串。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+swift build -c release
+
+APP=dist/OpenLess.app
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS"
+cp .build/release/openless-cli "$APP/Contents/MacOS/openless-cli"
+cp Info.plist "$APP/Contents/Info.plist"
+
+codesign --force --sign "${CODESIGN_ID:--}" "$APP"
+
+echo "已生成 ${APP}（签名：${CODESIGN_ID:-ad-hoc}）"
+echo "安装：ditto ${APP} /Applications/OpenLess.app && open /Applications/OpenLess.app"
