@@ -169,6 +169,31 @@ public final class ClipboardStore: Sendable {
         }) ?? nil
     }
 
+    /// 删除单条（隐私操作，即时生效并归还空页——图片条目可达数 MB）。
+    public func delete(id: Int64) {
+        try? withDatabase { db in
+            let sql = "DELETE FROM history WHERE id = ?"
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+                throw SQLiteError.prepare(message: errorMessage(db))
+            }
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_int64(statement, 1, id)
+            guard sqlite3_step(statement) == SQLITE_DONE else {
+                throw SQLiteError.step(message: errorMessage(db))
+            }
+            try exec("PRAGMA incremental_vacuum", db)
+        }
+    }
+
+    /// 清空未置顶条目（Maccy「Clear」语义：置顶保留，视作用户刻意收藏）。
+    public func clearUnpinned() {
+        try? withDatabase { db in
+            try exec("DELETE FROM history WHERE pinned = 0", db)
+            try exec("PRAGMA incremental_vacuum", db)
+        }
+    }
+
     /// 容量闸门：非文本超期删除 + 条数截断 + 空页归还。每次捕获后调用（都是索引命中的小操作）。
     /// 置顶条目豁免两道闸（也不占条数配额）。
     public func trim(maxItems: Int, nonTextTTL: TimeInterval, now: Date = Date()) {

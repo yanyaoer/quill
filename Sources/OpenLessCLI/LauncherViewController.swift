@@ -32,6 +32,8 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     /// 每次 prepareForShow 递增；execute 的异步结果凭它丢弃过期 UI 回写
     /// （如 pass 解密期间用户已切到剪贴板模式或重开面板）。
     private var showGeneration = 0
+    /// ⌥⌘⌫ 清空的两段确认标记；键入/重开面板即取消。
+    private var pendingClearUnpinned = false
 
     /// 收窗回调，由 LauncherController 注入。
     var onDismiss: (() -> Void)?
@@ -80,9 +82,12 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         switch mode {
         case .clipboard:
             uiState = .clipboard
+            pendingClearUnpinned = false
             searchField.placeholderString = "Search clipboard history..."
             allClipboardItems = clipboard?.summaries() ?? []
-            statusLabel.stringValue = allClipboardItems.isEmpty ? "剪贴板历史为空" : "回车粘贴 · ⌥P 置顶/取消"
+            statusLabel.stringValue = allClipboardItems.isEmpty
+                ? "剪贴板历史为空"
+                : "回车粘贴 · ⌘1-9 直选 · ⌥P 置顶 · ⌥⌫ 删除 · ⌥⌘⌫ 清空"
             applyFilter("")
             return
         case .main:
@@ -128,6 +133,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
             }
             filteredItems = Matcher.rank(items, query: query)
         case .clipboard:
+            pendingClearUnpinned = false   // 任何键入/重载都取消清空确认
             let trimmed = query.trimmingCharacters(in: .whitespaces)
             clipboardRows = trimmed.isEmpty
                 ? allClipboardItems
@@ -158,10 +164,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
             _ = service.performPassField(field)
             onDismiss?()
         case .clipboard:
-            let id = clipboardRows[row].id
-            // 先收窗（豁免路径下前台 app 一直持有焦点；降级路径 hide() 归还前台），再粘贴。
-            onDismiss?()
-            Task { [clipboard] in await clipboard?.paste(id: id) }
+            pasteRow(row)
         }
     }
 
@@ -323,32 +326,90 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         super.keyDown(with: event)
     }
 
-    /// 窗口 sendEvent 层的组合键（LauncherPanel.onKeyDown 注入）。
-    /// ⌥P：剪贴板模式下置顶/取消置顶选中条目（Maccy 同款快捷键）。
+    /// 窗口 sendEvent 层的组合键（LauncherPanel.onKeyDown 注入），仅剪贴板模式生效。
+    /// Option 组合键会被 field editor 当字符/编辑命令吃掉，必须在这里拦：
+    /// ⌥P 置顶（Maccy 同款）、⌥⌫ 删除、⌥⌘⌫ 清空未置顶（两次确认）、⌘1–9 直选粘贴。
     func handlePanelChord(_ event: NSEvent) -> Bool {
-        guard case .clipboard = uiState,
-              event.modifierFlags.contains(.option),
-              !event.modifierFlags.contains(.command),
-              event.charactersIgnoringModifiers?.lowercased() == "p" else { return false }
-        togglePinSelected()
-        return true
+        guard case .clipboard = uiState else { return false }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let chars = event.charactersIgnoringModifiers?.lowercased()
+
+        if event.keyCode == 51, flags.contains(.option) {   // 51 = Delete(⌫)
+            if flags.contains(.command) {
+                clearUnpinnedRequested()
+            } else {
+                deleteSelected()
+            }
+            return true
+        }
+        if chars == "p", flags.contains(.option), !flags.contains(.command) {
+            togglePinSelected()
+            return true
+        }
+        if flags.contains(.command), !flags.contains(.option),
+           let chars, chars.count == 1, let digit = Int(chars), (1...9).contains(digit) {
+            pasteRow(digit - 1)
+            return true
+        }
+        return false
+    }
+
+    /// 重载剪贴板数据并尽量恢复选中：优先按 id 追踪（置顶/取消会挪位置），
+    /// 其次按行号钳位（删除后选中停在原位，下一条顶上来）。
+    private func reloadClipboard(selectID: Int64? = nil, fallbackRow: Int? = nil) {
+        guard let clipboard else { return }
+        allClipboardItems = clipboard.summaries()
+        applyFilter(searchField.stringValue)
+        var target: Int?
+        if let selectID {
+            target = clipboardRows.firstIndex { $0.id == selectID }
+        }
+        if target == nil, let fallbackRow, !clipboardRows.isEmpty {
+            target = min(fallbackRow, clipboardRows.count - 1)
+        }
+        if let target {
+            tableView.selectRowIndexes(IndexSet(integer: target), byExtendingSelection: false)
+            tableView.scrollRowToVisible(target)
+            candidateNavigationActive = true
+        }
     }
 
     private func togglePinSelected() {
         let row = tableView.selectedRow
-        guard row >= 0, row < clipboardRows.count,
-              let clipboard else { return }
+        guard row >= 0, row < clipboardRows.count, let clipboard else { return }
         let item = clipboardRows[row]
         guard let pinned = clipboard.togglePin(id: item.id) else { return }
-        // 置顶改变排序，整体重载后把选中还给同一条目，方向键导航状态保持。
-        allClipboardItems = clipboard.summaries()
-        applyFilter(searchField.stringValue)
-        if let newRow = clipboardRows.firstIndex(where: { $0.id == item.id }) {
-            tableView.selectRowIndexes(IndexSet(integer: newRow), byExtendingSelection: false)
-            tableView.scrollRowToVisible(newRow)
-            candidateNavigationActive = true
-        }
+        reloadClipboard(selectID: item.id)
         statusLabel.stringValue = pinned ? "已置顶（不占容量配额、不过期）" : "已取消置顶"
+    }
+
+    private func deleteSelected() {
+        let row = tableView.selectedRow
+        guard row >= 0, row < clipboardRows.count, let clipboard else { return }
+        clipboard.deleteItem(id: clipboardRows[row].id)
+        reloadClipboard(fallbackRow: row)
+        statusLabel.stringValue = clipboardRows.isEmpty ? "剪贴板历史为空" : "已删除"
+    }
+
+    private func clearUnpinnedRequested() {
+        guard let clipboard else { return }
+        guard pendingClearUnpinned else {
+            pendingClearUnpinned = true
+            statusLabel.stringValue = "再按一次 ⌥⌘⌫ 清空未置顶历史（置顶保留）"
+            return
+        }
+        pendingClearUnpinned = false
+        clipboard.clearUnpinned()
+        reloadClipboard()
+        statusLabel.stringValue = clipboardRows.isEmpty ? "已清空" : "已清空未置顶历史"
+    }
+
+    private func pasteRow(_ index: Int) {
+        guard index >= 0, index < clipboardRows.count else { return }
+        let id = clipboardRows[index].id
+        // 先收窗（豁免路径下前台 app 一直持有焦点；降级路径 hide() 归还前台），再粘贴。
+        onDismiss?()
+        Task { [clipboard] in await clipboard?.paste(id: id) }
     }
 
     private func handleNavigationKey(_ event: NSEvent) -> Bool {
@@ -410,8 +471,9 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         guard row < rowCount else { return nil }
         if case .clipboard = uiState {
             let item = clipboardRows[row]
+            let hint = row < 9 ? "⌘\(row + 1) · " : ""
             return makeCell(title: (item.pinned ? "📌 " : "") + item.preview,
-                            subtitle: Self.clipboardSubtitle(item))
+                            subtitle: hint + Self.clipboardSubtitle(item))
         }
         let item = filteredItems[row]
         return makeCell(title: item.title, subtitle: item.subtitle)

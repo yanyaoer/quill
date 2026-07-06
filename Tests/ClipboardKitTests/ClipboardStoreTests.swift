@@ -115,6 +115,29 @@ final class ClipboardStoreTests: XCTestCase {
         XCTAssertEqual(Set(previews), ["pinned-image", "pinned-text", "item-4", "item-3"])
     }
 
+    func testDeleteRemovesSingleItem() {
+        store.save(kind: .text, text: "keep", blob: nil, preview: "keep")
+        store.save(kind: .text, text: "drop", blob: nil, preview: "drop")
+        guard let drop = store.recentSummaries(limit: 10).first(where: { $0.preview == "drop" }) else {
+            return XCTFail("缺少条目")
+        }
+        store.delete(id: drop.id)
+        XCTAssertEqual(store.recentSummaries(limit: 10).map(\.preview), ["keep"])
+        XCTAssertNil(store.payload(id: drop.id))
+    }
+
+    func testClearUnpinnedKeepsPinned() {
+        store.save(kind: .text, text: "pinned", blob: nil, preview: "pinned")
+        store.save(kind: .text, text: "plain-1", blob: nil, preview: "plain-1")
+        store.save(kind: .image, text: nil, blob: Data([1]), preview: "plain-2")
+        guard let pinned = store.recentSummaries(limit: 10).first(where: { $0.preview == "pinned" }) else {
+            return XCTFail("缺少条目")
+        }
+        XCTAssertEqual(store.togglePin(id: pinned.id), true)
+        store.clearUnpinned()
+        XCTAssertEqual(store.recentSummaries(limit: 10).map(\.preview), ["pinned"])
+    }
+
     func testTextWithEmbeddedNulRoundTripsAndDoesNotCollide() {
         store.save(kind: .text, text: "abc\0def", blob: nil, preview: "abc")
         guard let item = store.recentSummaries(limit: 1).first else { return XCTFail("缺少条目") }

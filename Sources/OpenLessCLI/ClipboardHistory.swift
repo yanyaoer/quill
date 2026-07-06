@@ -144,6 +144,16 @@ final class ClipboardHistory {
         store.togglePin(id: id)
     }
 
+    /// ⌥⌫：删除单条。
+    func deleteItem(id: Int64) {
+        store.delete(id: id)
+    }
+
+    /// ⌥⌘⌫：清空未置顶（置顶保留）。
+    func clearUnpinned() {
+        store.clearUnpinned()
+    }
+
     /// 面板收窗后调用：写回剪贴板并模拟 ⌘V。写回不带忽略标记，会被自身轮询
     /// 捕获 → 去重 bump 浮顶（Maccy 同款：粘贴过的条目回到列表顶部）。
     func paste(id: Int64) async {
