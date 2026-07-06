@@ -53,12 +53,28 @@ final class LauncherSearchField: NSSearchField {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        cell = LauncherSearchFieldCell(textCell: "")
+        replaceCell()
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
-        cell = LauncherSearchFieldCell(textCell: "")
+        replaceCell()
+    }
+
+    /// 换成隐藏放大镜/清除钮的自定义 cell。新建 cell 的 isEditable 默认 false，
+    /// 必须显式补齐编辑配置——否则 acceptsFirstResponder 为 false、makeFirstResponder
+    /// 静默失败，搜索框永远进不了编辑状态（键盘事件到窗即止，way 原版即有此病）。
+    private func replaceCell() {
+        let custom = LauncherSearchFieldCell(textCell: "")
+        custom.isEditable = true
+        custom.isSelectable = true
+        custom.isScrollable = true
+        custom.wraps = false
+        custom.usesSingleLineMode = true
+        custom.isBezeled = false
+        custom.drawsBackground = false
+        custom.focusRingType = .none
+        cell = custom
     }
 
     override func keyDown(with event: NSEvent) {
@@ -129,7 +145,8 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     }
 
     func focusSearchField() {
-        view.window?.makeFirstResponder(searchField)
+        let ok = view.window?.makeFirstResponder(searchField) ?? false
+        launcherDiag("[launcher:diag] makeFirstResponder(searchField) = \(ok)")
     }
 
     private func loadCandidatesAsync() {
