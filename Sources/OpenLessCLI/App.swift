@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import LauncherKit
 
 // MARK: - CLI（仅调试入口；常规配置见 Settings + 菜单栏）
 
@@ -101,13 +102,21 @@ struct OpenLessApp {
         }
 
         // --dump-candidates：打印启动器候选索引后退出，不需要 NSApplication。
+        // main() 是同步入口，用信号量等 actor 任务完成。
         if options.dumpCandidates {
-            let provider = CandidateProvider()
-            let cachedItems = provider.loadCachedCandidates()
-            let items = provider.shouldRefresh(cachedItems: cachedItems) ? provider.refreshCandidates() : cachedItems
-            for item in items {
-                print("\(item.subtitle)\t\(item.title)")
+            let semaphore = DispatchSemaphore(value: 0)
+            Task.detached {
+                let service = LauncherService()
+                var snapshot = await service.cachedSnapshot()
+                if let fresh = await service.refreshIfStale() {
+                    snapshot = fresh
+                }
+                for item in snapshot.candidates {
+                    print("\(item.subtitle)\t\(item.title)")
+                }
+                semaphore.signal()
             }
+            semaphore.wait()
             return
         }
 

@@ -1,0 +1,354 @@
+import AppKit
+import LauncherKit
+
+/// 搜索框 + 候选列表 + 键盘路由。数据/匹配/执行全部委托 LauncherKit：
+/// 键入过滤走 Matcher.rank（纯函数，主线程同步）；执行走 service.perform（async），
+/// 按 ActionOutcome 驱动界面（收窗 / 进入 pass 字段选择 / 显示错误）。
+final class LauncherViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+    private enum UIState {
+        case main
+        case passFields(passName: String, fields: [PassField])
+    }
+
+    private let service: LauncherService
+    private var uiState: UIState = .main
+    private var snapshot = LauncherService.Snapshot.empty
+    private var filteredItems: [Candidate] = []
+    private var candidateNavigationActive = false
+
+    /// 收窗回调，由 LauncherController 注入。
+    var onDismiss: (() -> Void)?
+    /// 读 pass 字段时 gpg pinentry 可能弹窗抢 key，暂停「失焦即收窗」（不变量 5）。
+    var setSuppressHideOnResignKey: ((Bool) -> Void)?
+
+    private let searchContainer = NSView(frame: .zero)
+    private let searchField = LauncherSearchField(frame: .zero)
+    private let tableView = NSTableView(frame: .zero)
+    private let scrollView = NSScrollView(frame: .zero)
+    private let statusLabel = NSTextField(labelWithString: "")
+
+    init(service: LauncherService) {
+        self.service = service
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) unused") }
+
+    override func loadView() {
+        view = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 720, height: 460))
+        if let visual = view as? NSVisualEffectView {
+            visual.material = .hudWindow
+            visual.blendingMode = .behindWindow
+            visual.state = .active
+        }
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 18
+        view.layer?.masksToBounds = true
+        view.layer?.backgroundColor = NSColor(calibratedWhite: 0.055, alpha: 0.78).cgColor
+        setupViews()
+    }
+
+    // MARK: 数据
+
+    /// 每次 show 前重置到主列表并加载候选：缓存立即可用，过期时后台刷新。
+    /// actor 顺序性保证快照不串号（旧实现的手写 loadGeneration 已删）。
+    func prepareForShow() {
+        uiState = .main
+        searchField.stringValue = ""
+        searchField.placeholderString = "Search apps, shortcuts, pass..."
+        statusLabel.stringValue = snapshot.candidates.isEmpty ? "Loading candidates..." : ""
+        applyFilter("")
+        Task { [weak self] in
+            guard let self else { return }
+            self.snapshot = await self.service.cachedSnapshot()
+            self.statusLabel.stringValue = ""
+            self.applyFilter(self.searchField.stringValue)
+            if let fresh = await self.service.refreshIfStale() {
+                self.snapshot = fresh
+                self.statusLabel.stringValue = fresh.candidates.isEmpty ? "No candidates found" : ""
+                self.applyFilter(self.searchField.stringValue)
+            }
+        }
+    }
+
+    func focusSearchField() {
+        let ok = view.window?.makeFirstResponder(searchField) ?? false
+        if !ok {
+            // 不变量 3 的告警：cell 编辑配置被破坏时这里最先报警。
+            fputs("[launcher] makeFirstResponder(searchField) 失败——搜索框将无法输入\n", stderr)
+        }
+    }
+
+    private func applyFilter(_ query: String) {
+        candidateNavigationActive = false
+        switch uiState {
+        case .main:
+            filteredItems = Matcher.rank(snapshot.candidates, query: query, frecency: snapshot.frecency)
+        case .passFields(let passName, let fields):
+            let items = fields.map {
+                Candidate(kind: .pass, title: $0.title, subtitle: passName, value: $0.title, source: "pass-field", sourceID: $0.title)
+            }
+            filteredItems = Matcher.rank(items, query: query)
+        }
+        tableView.reloadData()
+        selectFirstRow()
+    }
+
+    // MARK: 执行
+
+    @objc private func activateSelected() {
+        let row = tableView.selectedRow
+        guard row >= 0, row < filteredItems.count else { return }
+        let item = filteredItems[row]
+
+        switch uiState {
+        case .main:
+            execute(item)
+        case .passFields(_, let fields):
+            guard let field = fields.first(where: { $0.title == item.title }) else { return }
+            _ = service.performPassField(field)
+            onDismiss?()
+        }
+    }
+
+    private func execute(_ candidate: Candidate) {
+        let suppress = candidate.kind == .pass
+        if suppress {
+            setSuppressHideOnResignKey?(true)
+            statusLabel.stringValue = "Reading pass entry…"
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.service.recordUse(candidate)
+            let outcome = await self.service.perform(candidate)
+            if suppress { self.setSuppressHideOnResignKey?(false) }
+            self.handle(outcome)
+        }
+    }
+
+    private func handle(_ outcome: ActionOutcome) {
+        switch outcome {
+        case .dismiss:
+            onDismiss?()
+        case .passFields(let passName, let fields):
+            // pinentry 可能抢过 key，取回（nonactivating panel 无需 activate）。
+            view.window?.makeKeyAndOrderFront(nil)
+            view.window?.makeFirstResponder(searchField)
+            uiState = .passFields(passName: passName, fields: fields)
+            searchField.stringValue = ""
+            searchField.placeholderString = "Choose field for \(passName)"
+            statusLabel.stringValue = "Sensitive values are hidden; selecting a field copies it to clipboard."
+            applyFilter("")
+        case .failure(let message):
+            statusLabel.stringValue = message
+        }
+    }
+
+    // MARK: 视图搭建
+
+    private func setupViews() {
+        searchContainer.translatesAutoresizingMaskIntoConstraints = false
+        searchContainer.wantsLayer = true
+        searchContainer.layer?.cornerRadius = 14
+        searchContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 0.72).cgColor
+        searchContainer.layer?.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.18).cgColor
+        searchContainer.layer?.borderWidth = 1
+
+        searchField.translatesAutoresizingMaskIntoConstraints = false
+        searchField.placeholderString = "Search apps, shortcuts, pass..."
+        searchField.font = NSFont.systemFont(ofSize: 26, weight: .regular)
+        searchField.textColor = NSColor(calibratedWhite: 0.96, alpha: 1)
+        searchField.delegate = self
+        searchField.target = self
+        searchField.action = #selector(searchChanged(_:))
+        searchField.sendsSearchStringImmediately = true
+        searchField.focusRingType = .none
+        searchField.isBordered = false
+        searchField.isBezeled = false
+        searchField.drawsBackground = false
+        searchField.cell?.sendsActionOnEndEditing = false
+        searchField.handleKeyDown = { [weak self] event in
+            self?.handleNavigationKey(event) ?? false
+        }
+
+        searchContainer.addSubview(searchField)
+
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("main"))
+        column.title = "Candidates"
+        column.width = 680
+        column.resizingMask = .autoresizingMask
+        tableView.addTableColumn(column)
+        tableView.headerView = nil
+        tableView.rowHeight = 52
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.target = self
+        tableView.doubleAction = #selector(activateSelected)
+        tableView.backgroundColor = .clear
+        tableView.selectionHighlightStyle = .regular
+        tableView.intercellSpacing = NSSize(width: 0, height: 4)
+        tableView.enclosingScrollView?.drawsBackground = false
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.documentView = tableView
+        scrollView.hasVerticalScroller = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 1)
+        statusLabel.font = NSFont.systemFont(ofSize: 12)
+        statusLabel.lineBreakMode = .byTruncatingTail
+
+        view.addSubview(searchContainer)
+        view.addSubview(scrollView)
+        view.addSubview(statusLabel)
+
+        NSLayoutConstraint.activate([
+            searchContainer.topAnchor.constraint(equalTo: view.topAnchor, constant: 22),
+            searchContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 22),
+            searchContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -22),
+            searchContainer.heightAnchor.constraint(equalToConstant: 64),
+
+            searchField.leadingAnchor.constraint(equalTo: searchContainer.leadingAnchor, constant: 18),
+            searchField.trailingAnchor.constraint(equalTo: searchContainer.trailingAnchor, constant: -18),
+            searchField.centerYAnchor.constraint(equalTo: searchContainer.centerYAnchor),
+            searchField.heightAnchor.constraint(equalToConstant: 44),
+
+            scrollView.topAnchor.constraint(equalTo: searchContainer.bottomAnchor, constant: 14),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+            scrollView.bottomAnchor.constraint(equalTo: statusLabel.topAnchor, constant: -8),
+
+            statusLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+            statusLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
+            statusLabel.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14),
+            statusLabel.heightAnchor.constraint(equalToConstant: 18)
+        ])
+    }
+
+    // MARK: 键盘
+
+    @objc private func searchChanged(_ sender: NSSearchField) {
+        applyFilter(sender.stringValue)
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        applyFilter(searchField.stringValue)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        // NSSearchField 编辑期间走共享 field editor，方向键/回车/ESC 到不了
+        // LauncherSearchField.keyDown，在这里拦截并路由到候选列表行为。
+        switch commandSelector {
+        case #selector(NSResponder.moveDown(_:)):
+            moveSelection(delta: 1)
+            return true
+        case #selector(NSResponder.moveUp(_:)):
+            moveSelection(delta: -1)
+            return true
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            activateSelected()
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            onDismiss?()
+            return true
+        default:
+            return false
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if handleNavigationKey(event) {
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    private func handleNavigationKey(_ event: NSEvent) -> Bool {
+        switch event.keyCode {
+        case 53: // Escape
+            onDismiss?()
+            return true
+        case 36, 76: // Return / Enter
+            activateSelected()
+            return true
+        case 125: // Down
+            moveSelection(delta: 1)
+            return true
+        case 126: // Up
+            moveSelection(delta: -1)
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func moveSelection(delta: Int) {
+        guard !filteredItems.isEmpty else { return }
+
+        let next: Int
+        if !candidateNavigationActive {
+            // 第一次按方向键视作离开输入框：↓ 落到第一个候选，↑ 落到最后一个。
+            next = delta > 0 ? 0 : filteredItems.count - 1
+            candidateNavigationActive = true
+        } else {
+            let current = tableView.selectedRow >= 0 ? tableView.selectedRow : (delta > 0 ? -1 : filteredItems.count)
+            next = max(0, min(filteredItems.count - 1, current + delta))
+        }
+
+        tableView.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
+        tableView.scrollRowToVisible(next)
+    }
+
+    private func selectFirstRow() {
+        guard !filteredItems.isEmpty else {
+            tableView.deselectAll(nil)
+            return
+        }
+        tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        tableView.scrollRowToVisible(0)
+    }
+
+    // MARK: 列表
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        filteredItems.count
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        AlfredRowView()
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard row < filteredItems.count else { return nil }
+        let item = filteredItems[row]
+        let cell = NSTableCellView()
+        cell.wantsLayer = true
+
+        let title = NSTextField(labelWithString: item.title)
+        title.translatesAutoresizingMaskIntoConstraints = false
+        title.font = NSFont.systemFont(ofSize: 17, weight: .medium)
+        title.textColor = NSColor(calibratedWhite: 0.96, alpha: 1)
+        title.lineBreakMode = .byTruncatingTail
+
+        let subtitle = NSTextField(labelWithString: item.subtitle)
+        subtitle.translatesAutoresizingMaskIntoConstraints = false
+        subtitle.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        subtitle.textColor = NSColor(calibratedWhite: 0.68, alpha: 1)
+        subtitle.lineBreakMode = .byTruncatingTail
+
+        cell.addSubview(title)
+        cell.addSubview(subtitle)
+
+        NSLayoutConstraint.activate([
+            title.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 28),
+            title.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -18),
+            title.topAnchor.constraint(equalTo: cell.topAnchor, constant: 7),
+            subtitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            subtitle.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+            subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 3)
+        ])
+        return cell
+    }
+}

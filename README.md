@@ -104,6 +104,7 @@ defaults write com.openless.cli postExecCommand "agy -p 'polish: \$1'"  # $1 务
 
 ```bash
 swift build
+swift test                                                          # LauncherKit 单元测试（匹配/TOTP/索引/pass 解析）
 .build/debug/openless-cli --once /path/to/test.wav --locale zh-CN   # 文件识别后退出；预热权限与语言资源
 .build/debug/openless-cli                                           # 终端前台运行（日志直接可见）
 .build/debug/openless-cli --help
