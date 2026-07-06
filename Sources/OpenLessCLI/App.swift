@@ -127,7 +127,28 @@ struct OpenLessApp {
         let delegate = AppDelegate(options: options)
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
+        // ⌘V/⌘C/⌘X/⌘A/⌘Z 靠主菜单 Edit 的 key equivalent 沿 responder chain 分发，
+        // 没有 mainMenu 就没有分发目的地（症状：launcher 搜索框、Gemini key 弹窗
+        // 均无法粘贴）。accessory app 的主菜单不显示，但快捷键分发照常工作。
+        app.mainMenu = makeHiddenMainMenu()
         app.run()
+    }
+
+    private static func makeHiddenMainMenu() -> NSMenu {
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
+        let main = NSMenu()
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        editItem.submenu = edit
+        main.addItem(editItem)
+        return main
     }
 }
 
