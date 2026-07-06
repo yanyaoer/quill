@@ -27,7 +27,6 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     private var filteredItems: [Candidate] = []
     private var allClipboardItems: [ClipboardItemSummary] = []
     private var clipboardRows: [ClipboardItemSummary] = []
-    private var candidateNavigationActive = false
     private var refreshTask: Task<Void, Never>?
     /// 每次 prepareForShow 递增；execute 的异步结果凭它丢弃过期 UI 回写
     /// （如 pass 解密期间用户已切到剪贴板模式或重开面板）。
@@ -123,7 +122,6 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     }
 
     private func applyFilter(_ query: String) {
-        candidateNavigationActive = false
         switch uiState {
         case .main:
             filteredItems = Matcher.rank(snapshot.candidates, query: query, frecency: snapshot.frecency)
@@ -311,6 +309,12 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         case #selector(NSResponder.moveUp(_:)):
             moveSelection(delta: -1)
             return true
+        case #selector(NSResponder.scrollPageDown(_:)), #selector(NSResponder.pageDown(_:)):
+            moveSelection(delta: pageStep, wraps: false)
+            return true
+        case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)):
+            moveSelection(delta: -pageStep, wraps: false)
+            return true
         case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
             activateSelected()
             return true
@@ -373,7 +377,6 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         if let target {
             tableView.selectRowIndexes(IndexSet(integer: target), byExtendingSelection: false)
             tableView.scrollRowToVisible(target)
-            candidateNavigationActive = true
         }
     }
 
@@ -437,27 +440,38 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         case 126: // Up
             moveSelection(delta: -1)
             return true
+        case 121: // Page Down
+            moveSelection(delta: pageStep, wraps: false)
+            return true
+        case 116: // Page Up
+            moveSelection(delta: -pageStep, wraps: false)
+            return true
         default:
             return false
         }
     }
 
-    private func moveSelection(delta: Int) {
+    /// 单步（↑/↓，wraps=true）越界回绕：到底部 ↓ 回第一行、顶部 ↑ 落最后一行——
+    /// 也因此不再需要「首次 ↑ 跳最后」的特殊态。翻页（PageUp/Down）钳位到边界。
+    private func moveSelection(delta: Int, wraps: Bool = true) {
         guard rowCount > 0 else { return }
 
+        let current = tableView.selectedRow >= 0 ? tableView.selectedRow : (delta > 0 ? -1 : rowCount)
         let next: Int
-        if !candidateNavigationActive, delta < 0 {
-            // 首次按 ↑ 视作离开输入框：跳到最后一个候选。
-            next = rowCount - 1
+        if wraps {
+            next = (current + delta + rowCount) % rowCount
         } else {
-            // 列表默认已选中第一行，首次 ↓ 直接增量移动（否则要按两次才到第二行）。
-            let current = tableView.selectedRow >= 0 ? tableView.selectedRow : (delta > 0 ? -1 : rowCount)
             next = max(0, min(rowCount - 1, current + delta))
         }
-        candidateNavigationActive = true
 
         tableView.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
         tableView.scrollRowToVisible(next)
+    }
+
+    /// 一页 ≈ 可视行数 - 1（留一行重叠保持上下文）。
+    private var pageStep: Int {
+        let rowHeight = tableView.rowHeight + tableView.intercellSpacing.height
+        return max(1, Int(scrollView.contentView.bounds.height / rowHeight) - 1)
     }
 
     private func selectFirstRow() {
