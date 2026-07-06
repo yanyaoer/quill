@@ -90,7 +90,7 @@ defaults write com.openless.cli postExecCommand "agy -p 'polish: \$1'"  # $1 务
 
 **键盘**：输入即过滤；`↓` 进候选（`↑` 落到最后一个）；回车执行/复制；`ESC` 或失焦收起。
 
-**热键**：菜单栏「启动器快捷键」可选 `⌘Space` / `⌥Space` / `⌃Space` / `⇧⌘Space` / 停用（`defaults write com.openless.cli launcherHotkey cmd-space` 亦可）。热键靠辅助功能 event tap 吞事件抢在系统之前，因此 **⌘Space 无需先解绑 Spotlight**；想保留系统行为就换一个组合或停用。录音持键期间（如按住右 Cmd）按 Space 不会触发启动器。
+**热键**：菜单栏「启动器快捷键」可选 `⌘Space` / `⌥Space` / `⌃Space` / `⇧⌘Space` / 停用（`defaults write com.openless.cli launcherHotkey cmd-space` 亦可，改后需重启或经菜单切换一次生效）。热键走系统级注册（Carbon `RegisterEventHotKey`，与 Alfred/Raycast 同机制）——这是唯一能让后台 app 的面板合法接管键盘的通道（macOS 的 cooperative activation 只对「用户按下本进程注册的热键」授予焦点豁免；event tap 吞按键拿不到豁免，面板会显示但无法输入）。因此**若组合已被系统占用则收不到事件**：`⌘Space` 默认绑定 Spotlight 或「选择上一个输入源」，请先到 系统设置 → 键盘 → 键盘快捷键 → 聚焦/输入法 中取消该绑定，或换用未被占用的组合（如 `⌥Space`）。
 
 **候选索引**缓存于 `~/Library/Caches/OpenLess/candidates.sqlite`：打开先读缓存，超过 2 小时后台整体刷新（generation 事务，刷新失败沿用上一代）。调试：`.build/debug/openless-cli --dump-candidates` 打印索引后退出。
 

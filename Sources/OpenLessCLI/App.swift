@@ -129,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var daemon: DictationDaemon?
     private var monitor: HotkeyMonitor?
     private var launcher: LauncherController?
+    private var launcherHotkeys: LauncherHotkeyCenter?
 
     init(options: CLIOptions) {
         self.options = options
@@ -178,11 +179,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let monitor = HotkeyMonitor()
         self.monitor = monitor
 
-        // 启动器：全局热键（默认 ⌘Space）与菜单项都走 toggle。
+        // 启动器：Carbon 系统级热键（默认 ⌘Space，需未被 Spotlight/输入法占用）与菜单项都走 toggle。
         let launcher = LauncherController()
         self.launcher = launcher
-        monitor.onLauncher = { Task { @MainActor in launcher.toggle() } }
+        let launcherHotkeys = LauncherHotkeyCenter()
+        self.launcherHotkeys = launcherHotkeys
+        launcherHotkeys.onFire = { Task { @MainActor in launcher.toggle() } }
         menu.openLauncher = { launcher.toggle() }
+        menu.launcherHotkeyChanged = { launcherHotkeys.reregister() }
 
         let daemon = DictationDaemon(
             capsule: capsule,

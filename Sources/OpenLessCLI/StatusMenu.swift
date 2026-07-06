@@ -23,6 +23,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private let loginItem = NSMenuItem(title: "登录时启动", action: #selector(toggleLoginItem), keyEquivalent: "")
     /// 「打开启动器」菜单项动作，由 App 装配时注入（LauncherController.toggle）。
     var openLauncher: (() -> Void)?
+    /// 启动器热键变更通知（LauncherHotkeyCenter.reregister——Carbon 注册须显式刷新）。
+    var launcherHotkeyChanged: (() -> Void)?
 
     override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -172,8 +174,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     @objc private func pickLauncherHotkey(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let hotkey = LauncherHotkey(rawValue: raw) else { return }
-        // HotkeyMonitor 每次 keyDown 从 Settings 现读，写完即生效。
         Settings.launcherHotkey = hotkey
+        launcherHotkeyChanged?()
     }
 
     @objc private func pickLanguage(_ sender: NSMenuItem) {

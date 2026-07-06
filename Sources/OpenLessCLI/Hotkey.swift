@@ -1,4 +1,5 @@
 import ApplicationServices
+import Carbon.HIToolbox
 import Foundation
 
 // MARK: - Hotkey
@@ -53,8 +54,13 @@ enum ModifierHotkey: String, CaseIterable, Sendable {
     }
 }
 
-/// 启动器全局热键候选项（修饰键 + Space）。默认 ⌘Space；被系统 Spotlight/输入法
-/// 占用的组合靠 event tap 吞事件抢先拦截，无需用户改系统设置。
+/// 启动器全局热键候选项（修饰键 + Space）。默认 ⌘Space。
+///
+/// 必须走 Carbon RegisterEventHotKey 而非 event tap：cooperative activation 下，
+/// 后台 app 的 panel 要接管键盘需要系统认可的「用户意图」——只有用户真实按下
+/// 本进程注册的系统级热键才算；tap 吞按键拿不到豁免（实验证实：makeKey 被拒、
+/// activate 被忽略、窗口可见但键盘不达）。代价：被 Spotlight/输入法占用的组合
+/// 收不到事件，用户需先在 系统设置 → 键盘 → 键盘快捷键 中释放。
 enum LauncherHotkey: String, CaseIterable, Sendable {
     case cmdSpace = "cmd-space"
     case optionSpace = "option-space"
@@ -72,14 +78,62 @@ enum LauncherHotkey: String, CaseIterable, Sendable {
         }
     }
 
-    /// nil = 停用。匹配要求四大修饰键与此完全一致（⌘Space 不误吞 ⇧⌘Space）。
-    var requiredFlags: CGEventFlags? {
+    /// Carbon 注册参数；nil = 停用。keyCode 49 = Space。
+    var carbonSpec: (keyCode: UInt32, modifiers: UInt32)? {
         switch self {
-        case .cmdSpace: return .maskCommand
-        case .optionSpace: return .maskAlternate
-        case .controlSpace: return .maskControl
-        case .cmdShiftSpace: return [.maskShift, .maskCommand]
+        case .cmdSpace: return (49, UInt32(cmdKey))
+        case .optionSpace: return (49, UInt32(optionKey))
+        case .controlSpace: return (49, UInt32(controlKey))
+        case .cmdShiftSpace: return (49, UInt32(cmdKey | shiftKey))
         case .disabled: return nil
+        }
+    }
+}
+
+/// Carbon 系统级热键注册（Alfred/Raycast 同款机制）。回调在主 run loop 触发。
+/// 不依赖辅助功能权限，与 event tap 生命周期无关。
+final class LauncherHotkeyCenter {
+    /// 热键命中回调（主线程调用；注入方负责 hop 到 @MainActor）。
+    var onFire: (() -> Void)?
+    private var hotKeyRef: EventHotKeyRef?
+    private var handlerRef: EventHandlerRef?
+
+    init() {
+        var eventType = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let userInfo = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, userInfo in
+            guard let userInfo else { return noErr }
+            let center = Unmanaged<LauncherHotkeyCenter>.fromOpaque(userInfo).takeUnretainedValue()
+            center.onFire?()
+            return noErr
+        }, 1, &eventType, userInfo, &handlerRef)
+        register()
+    }
+
+    /// 菜单切换热键后调用：按 Settings 现值重注册。
+    func reregister() {
+        if let hotKeyRef {
+            UnregisterEventHotKey(hotKeyRef)
+            self.hotKeyRef = nil
+        }
+        register()
+    }
+
+    private func register() {
+        guard let spec = Settings.launcherHotkey.carbonSpec else { return }
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(
+            spec.keyCode, spec.modifiers,
+            EventHotKeyID(signature: OSType(0x4F50_4C53) /* "OPLS" */, id: 1),
+            GetApplicationEventTarget(), 0, &ref
+        )
+        if status == noErr {
+            hotKeyRef = ref
+        } else {
+            fputs("[launcher] 热键注册失败（\(Settings.launcherHotkey.menuTitle)，OSStatus \(status)）：组合可能已被其他应用占用\n", stderr)
         }
     }
 }
@@ -116,10 +170,6 @@ final class HotkeyMonitor {
     private var isShiftHeld = false
     // ESC 的 keyUp 只吞与被吞 keyDown 配对的那一次，避免前台 app 收到孤儿 keyUp/残留幻影按键。
     private var escDownSwallowed = false
-    // launcher 热键（Space）同样配对吞 keyUp。
-    private var launcherDownSwallowed = false
-    /// 启动器热键命中回调（tap 回调在主 run loop 调用；注入方负责 hop 到 @MainActor）。
-    var onLauncher: (() -> Void)?
     // 记录本次 session 中是否出现过 Shift（不依赖按键顺序）
     private var sessionShiftSeen = false
     private var eventTap: CFMachPort?
@@ -169,7 +219,6 @@ final class HotkeyMonitor {
             continuation.yield(.released(shiftSeen: sessionShiftSeen))
         }
         escDownSwallowed = false   // tap 拆除后 keyUp 收不到了，别把配对标记带进下次 start
-        launcherDownSwallowed = false
         if let runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
         }
@@ -207,29 +256,6 @@ final class HotkeyMonitor {
                 // 录音开始前就按住的 ESC，其 keyUp 照常放行。
                 guard escDownSwallowed else { return true }
                 escDownSwallowed = false
-                return false
-            case 49:
-                // Space：启动器热键。吞事件即抢在 Spotlight/输入法切换之前。
-                if type == .keyUp {
-                    guard launcherDownSwallowed else { return true }
-                    launcherDownSwallowed = false
-                    return false
-                }
-                let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-                // 已吞按下的后续自动重复一并吞（否则松开修饰键后空格连发漏进前台/搜索框）。
-                if launcherDownSwallowed && isRepeat { return false }
-                guard let required = Settings.launcherHotkey.requiredFlags,
-                      event.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]) == required,
-                      !isRepeat
-                else { return true }
-                // 听写热键本身就是修饰键（默认右 Cmd）：按住它凑出 ⌘Space 时，按下瞬间
-                // 已误开了录音（isHeld），此处先撤销该会话（不粘贴）再呼出启动器。
-                if isHeld {
-                    continuation.yield(.cancelled)
-                }
-                launcherDownSwallowed = true
-                print("[launcher] 热键命中（\(Settings.launcherHotkey.menuTitle)），打开启动器")
-                onLauncher?()
                 return false
             default:
                 return true

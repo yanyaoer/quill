@@ -475,6 +475,8 @@ final class LauncherController: NSObject, NSWindowDelegate {
     private let window: LauncherWindow
     private let controller: LauncherViewController
     private var suppressHideOnResignKey = false
+    /// 唤起前的前台 app：仅激活降级路径需要还前台。
+    private var previousApp: NSRunningApplication?
 
     override init() {
         controller = LauncherViewController()
@@ -512,16 +514,31 @@ final class LauncherController: NSObject, NSWindowDelegate {
     }
 
     func show() {
+        previousApp = NSWorkspace.shared.frontmostApplication
         controller.prepareForShow()
         window.center()
-        // nonactivating panel：makeKey 即接管键盘，不激活 app、不打扰原前台 app。
+        // 由 Carbon 热键（真实用户按键）触发时，系统授予用户意图豁免：
+        // nonactivating panel 直接 makeKey 接管键盘，不激活 app、零打扰。
         window.makeKeyAndOrderFront(nil)
         controller.focusSearchField()
+        // 个别路径（如菜单项打开）豁免不生效时，升级为激活 app 再拿 key；
+        // hide() 会把前台还给原 app。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self, self.window.isVisible, !self.window.isKeyWindow else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            self.window.makeKeyAndOrderFront(nil)
+            self.controller.focusSearchField()
+        }
     }
 
     func hide() {
         guard window.isVisible else { return }
-        window.orderOut(nil)   // 原 app 一直 active，键盘焦点自动归还
+        window.orderOut(nil)
+        if NSApp.isActive {
+            // 走了激活降级路径：把前台还给唤起前的 app；豁免路径下原 app 一直 active，无需处理。
+            previousApp?.activate()
+        }
+        previousApp = nil
     }
 
     func windowDidResignKey(_ notification: Notification) {
