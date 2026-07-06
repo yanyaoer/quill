@@ -14,6 +14,20 @@ enum LauncherState {
     case passFields(passName: String, fields: [PassField])
 }
 
+/// 键盘焦点诊断：stdout + 追加写 /tmp/openless-launcher.log（.app 形态 stdout 不可见）。
+func launcherDiag(_ message: String) {
+    print(message)
+    let line = message + "\n"
+    let path = "/tmp/openless-launcher.log"
+    if let fh = FileHandle(forWritingAtPath: path) {
+        fh.seekToEndOfFile()
+        fh.write(Data(line.utf8))
+        fh.closeFile()
+    } else {
+        try? line.write(toFile: path, atomically: false, encoding: .utf8)
+    }
+}
+
 final class LauncherWindow: NSPanel {
     // borderless 默认不可成 key；nonactivating panel 需显式允许才能接收键盘输入。
     override var canBecomeKey: Bool { true }
@@ -22,7 +36,7 @@ final class LauncherWindow: NSPanel {
     override func sendEvent(_ event: NSEvent) {
         // 键盘焦点诊断：确认键盘事件是否到达 panel（isVisible 限定避免常态噪音）。
         if event.type == .keyDown, isVisible {
-            print("[launcher:diag] panel keyDown '\(event.charactersIgnoringModifiers ?? "?")' isKey=\(isKeyWindow) firstResponder=\(String(describing: type(of: firstResponder as Any)))")
+            launcherDiag("[launcher:diag] panel keyDown '\(event.charactersIgnoringModifiers ?? "?")' isKey=\(isKeyWindow) firstResponder=\(String(describing: type(of: firstResponder as Any)))")
         }
         super.sendEvent(event)
     }
@@ -529,7 +543,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
         // nonactivating panel 直接 makeKey 接管键盘，不激活 app、零打扰。
         window.makeKeyAndOrderFront(nil)
         controller.focusSearchField()
-        print("[launcher:diag] show: isKey=\(window.isKeyWindow) appActive=\(NSApp.isActive) keyWindowSet=\(NSApp.keyWindow != nil)")
+        launcherDiag("[launcher:diag] show: isKey=\(window.isKeyWindow) appActive=\(NSApp.isActive) keyWindowSet=\(NSApp.keyWindow != nil)")
         // 个别路径（如菜单项打开）豁免不生效时，升级为激活 app 再拿 key；
         // hide() 会把前台还给原 app。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
@@ -539,11 +553,11 @@ final class LauncherController: NSObject, NSWindowDelegate {
                 self.window.makeKeyAndOrderFront(nil)
                 self.controller.focusSearchField()
             }
-            print("[launcher:diag] +0.1s: isKey=\(self.window.isKeyWindow) appActive=\(NSApp.isActive) firstResponder=\(String(describing: type(of: self.window.firstResponder as Any)))")
+            launcherDiag("[launcher:diag] +0.1s: isKey=\(self.window.isKeyWindow) appActive=\(NSApp.isActive) firstResponder=\(String(describing: type(of: self.window.firstResponder as Any)))")
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let self, self.window.isVisible else { return }
-            print("[launcher:diag] +0.6s: isKey=\(self.window.isKeyWindow) appActive=\(NSApp.isActive)")
+            launcherDiag("[launcher:diag] +0.6s: isKey=\(self.window.isKeyWindow) appActive=\(NSApp.isActive)")
         }
     }
 

@@ -107,7 +107,7 @@ final class LauncherHotkeyCenter {
         InstallEventHandler(GetApplicationEventTarget(), { _, _, userInfo in
             guard let userInfo else { return noErr }
             let center = Unmanaged<LauncherHotkeyCenter>.fromOpaque(userInfo).takeUnretainedValue()
-            print("[launcher] Carbon 热键触发")
+            launcherDiag("[launcher] Carbon 热键触发")
             center.onFire?()
             return noErr
         }, 1, &eventType, userInfo, &handlerRef)
