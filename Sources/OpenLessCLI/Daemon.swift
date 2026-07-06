@@ -116,8 +116,24 @@ actor DictationDaemon {
         print("[asr] \(text)")
 
         var finalText = text
+        // LLM 保守纠错先于 +Shift backend：翻译/自定义命令吃到的是纠错后的文本。
+        // 失败/超时一律回退原文，纠错永远不能弄丢一次听写。
+        if let llm = Settings.resolvedLLMRefiner() {
+            Task { @MainActor in capsule.updateText("Refining…") }
+            let started = Date()
+            do {
+                let refined = try await LLMRefiner.refine(text, baseURL: llm.baseURL, apiKey: llm.apiKey, model: llm.model)
+                if !refined.isEmpty {
+                    if refined != finalText { print("[refine] \(refined)") }
+                    finalText = refined
+                }
+                logElapsed("llm-refine:\(llm.model)", started: started)
+            } catch {
+                fputs("[refine] 失败：\(error)，使用原始识别结果\n", stderr)
+            }
+        }
         if shiftSeen {
-            if let translated = await runPostExec(backend: Settings.resolvedBackend(), source: locale, text: text) {
+            if let translated = await runPostExec(backend: Settings.resolvedBackend(), source: locale, text: finalText) {
                 finalText = translated
             }
         }

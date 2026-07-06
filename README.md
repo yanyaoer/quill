@@ -23,6 +23,8 @@
 | 任意 shell 命令 | 取决于命令 | 取决于命令 | 取决于命令 |
 | 不处理 | — | — | — |
 
+**LLM 识别纠错（可选，OpenAI 兼容 API）**：识别完成后把转录文本交给 LLM 做**保守纠错**——只修明显的语音识别错误（中文谐音错字、英文术语被音译成中文如「配森」→「Python」、「杰森」→「JSON」），绝不润色/改写/删减，输入无误则原样返回；中英混杂场景收益最大。菜单栏 → LLM Refinement：启用开关 + 设置窗口（API Base URL / API Key / Model，附 Test 连通性测试；key 存 Keychain，留空兼容 ollama 等本地免鉴权服务）。启用后松开触发键，胶囊浮窗显示 `Refining…`，LLM 返回后再注入最终文本；失败/超时自动回退原始识别结果。纠错发生在 +Shift backend 之前，翻译吃到的是纠错后的文本。
+
 **内置启动器（⌘Space 唤起，迁移自 WayLauncher）**：Alfred 式浮动搜索窗，索引 App / 快捷指令 / pass 密码库（含 TOTP），详见下文「启动器」。
 
 **剪贴板历史（⇧⌘V 唤起，参考 Maccy 核心实现）**：后台记录复制过的文本/图片/文件，搜索选中后自动粘贴，详见下文「剪贴板历史」。
@@ -77,6 +79,9 @@ defaults write com.openless.cli geminiModel gemini-3.5-flash
 defaults write com.openless.cli geminiThinking -int 0  # 0=minimal, -1=dynamic, N=token 预算
 defaults write com.openless.cli geminiPrompt 'Translate ... $1'   # $1 = 识别文本
 defaults write com.openless.cli postExecCommand "agy -p 'polish: \$1'"  # $1 务必用单引号包裹
+defaults write com.openless.cli llmRefine -bool true   # LLM 识别纠错（等同菜单栏开关）
+defaults write com.openless.cli llmBaseURL https://api.openai.com/v1
+defaults write com.openless.cli llmModel gpt-4o-mini
 ```
 
 支持的触发键：`right-command`（默认）/ `left-command` / `right-option` / `left-option` / `right-control` / `left-control`。

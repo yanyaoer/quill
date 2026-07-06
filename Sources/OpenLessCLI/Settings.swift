@@ -94,6 +94,38 @@ enum Settings {
         set { d.set(newValue, forKey: "postExecCommand") }
     }
 
+    // MARK: LLM 纠错（识别后处理）
+
+    /// 识别后用 OpenAI 兼容 API 保守纠错（谐音错字、被音译成中文的英文术语），
+    /// 中英混杂场景收益最大。默认关闭。
+    static var llmRefineEnabled: Bool {
+        get { d.object(forKey: "llmRefine") as? Bool ?? false }
+        set { d.set(newValue, forKey: "llmRefine") }
+    }
+
+    static var llmBaseURL: String {
+        get { d.string(forKey: "llmBaseURL") ?? "https://api.openai.com/v1" }
+        set { d.set(newValue, forKey: "llmBaseURL") }
+    }
+
+    static var llmModel: String {
+        get { d.string(forKey: "llmModel") ?? "gpt-4o-mini" }
+        set { d.set(newValue, forKey: "llmModel") }
+    }
+
+    /// 启用且 Base URL/Model 就绪才返回配置；API key 允许为空
+    /// （ollama/llama.cpp 等本地 OpenAI 兼容服务无需鉴权）。
+    static func resolvedLLMRefiner() -> (baseURL: String, apiKey: String, model: String)? {
+        guard llmRefineEnabled else { return nil }
+        let base = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty, !model.isEmpty else {
+            fputs("[settings] llmRefine 已启用但 Base URL/Model 为空（菜单栏 → LLM Refinement → 设置…），跳过纠错\n", stderr)
+            return nil
+        }
+        return (base, KeychainStore.readLLMKey() ?? "", model)
+    }
+
     // MARK: 剪贴板历史
 
     /// 停用即注销 ⇧⌘V 全局热键（把「粘贴并匹配样式」还给各 app）并停止捕获；已存历史保留。
@@ -140,9 +172,8 @@ enum Settings {
 
 enum KeychainStore {
     private static let service = "com.openless.cli"
-    private static let account = "gemini-api-key"
 
-    private static var baseQuery: [String: Any] {
+    private static func baseQuery(account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -150,8 +181,8 @@ enum KeychainStore {
         ]
     }
 
-    static func readGeminiKey() -> String? {
-        var query = baseQuery
+    static func read(account: String) -> String? {
+        var query = baseQuery(account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
@@ -160,21 +191,26 @@ enum KeychainStore {
         guard status == errSecSuccess, let data = item as? Data else {
             // 常见于 ad-hoc 重签后 ACL 失配（errSecAuthFailed）：key 其实还在，
             // 别与「没有 key」混为一谈。用稳定证书签名（CODESIGN_ID）或重新设置 key 可解。
-            fputs("[keychain] 读取 Gemini key 失败：OSStatus \(status)\n", stderr)
+            fputs("[keychain] 读取 \(account) 失败：OSStatus \(status)\n", stderr)
             return nil
         }
         return String(data: data, encoding: .utf8)
     }
 
     /// 空值 = 删除。
-    static func writeGeminiKey(_ value: String) {
-        SecItemDelete(baseQuery as CFDictionary)
+    static func write(_ value: String, account: String) {
+        SecItemDelete(baseQuery(account: account) as CFDictionary)
         guard !value.isEmpty else { return }
-        var attrs = baseQuery
+        var attrs = baseQuery(account: account)
         attrs[kSecValueData as String] = Data(value.utf8)
         let status = SecItemAdd(attrs as CFDictionary, nil)
         if status != errSecSuccess {
-            fputs("[keychain] 写入 Gemini key 失败：OSStatus \(status)\n", stderr)
+            fputs("[keychain] 写入 \(account) 失败：OSStatus \(status)\n", stderr)
         }
     }
+
+    static func readGeminiKey() -> String? { read(account: "gemini-api-key") }
+    static func writeGeminiKey(_ value: String) { write(value, account: "gemini-api-key") }
+    static func readLLMKey() -> String? { read(account: "llm-api-key") }
+    static func writeLLMKey(_ value: String) { write(value, account: "llm-api-key") }
 }

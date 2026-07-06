@@ -49,7 +49,11 @@ enum CLIError: Error, CustomStringConvertible {
       defaults write com.openless.cli clipboardHistory -bool false  # 停用剪贴板历史（⇧⌘V）
       defaults write com.openless.cli clipboardMaxItems -int 500    # 历史条数上限
       defaults write com.openless.cli clipboardNonTextTTLDays -int 7  # 图片/文件保留天数
+      defaults write com.openless.cli llmRefine -bool true          # LLM 识别纠错（OpenAI 兼容）
+      defaults write com.openless.cli llmBaseURL https://api.openai.com/v1
+      defaults write com.openless.cli llmModel gpt-4o-mini
       Gemini API key 存 Keychain：菜单栏 → 设置 Gemini API Key…
+      LLM API key 存 Keychain：菜单栏 → LLM Refinement → 设置…
 
     权限：
       麦克风、语音识别、辅助功能。缺哪项菜单栏状态行会提示，授权后自动就绪。

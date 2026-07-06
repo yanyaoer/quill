@@ -22,6 +22,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private let launcherHotkeyMenu = NSMenu()
     private let loginItem = NSMenuItem(title: "登录时启动", action: #selector(toggleLoginItem), keyEquivalent: "")
     private let clipboardToggleItem = NSMenuItem(title: "启用剪贴板历史（⇧⌘V）", action: #selector(toggleClipboardHistory), keyEquivalent: "")
+    private let llmToggleItem = NSMenuItem(title: "启用（识别后保守纠错）", action: #selector(toggleLLMRefine), keyEquivalent: "")
+    private let llmSettings = LLMSettingsWindowController()
     /// 「打开启动器」菜单项动作，由 App 装配时注入（LauncherController.toggle）。
     var openLauncher: (() -> Void)?
     /// 「打开剪贴板历史」菜单项动作（LauncherController.toggle(.clipboard)）。
@@ -77,6 +79,16 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         let keyItem = NSMenuItem(title: "设置 Gemini API Key…", action: #selector(promptGeminiKey), keyEquivalent: "")
         keyItem.target = self
         menu.addItem(keyItem)
+
+        let llmItem = NSMenuItem(title: "LLM Refinement", action: nil, keyEquivalent: "")
+        let llmMenu = NSMenu()
+        llmToggleItem.target = self
+        llmMenu.addItem(llmToggleItem)
+        let llmSettingsItem = NSMenuItem(title: "设置…", action: #selector(openLLMSettings), keyEquivalent: "")
+        llmSettingsItem.target = self
+        llmMenu.addItem(llmSettingsItem)
+        llmItem.submenu = llmMenu
+        menu.addItem(llmItem)
         menu.addItem(.separator())
 
         let launcherItem = NSMenuItem(title: "打开启动器", action: #selector(openLauncherAction), keyEquivalent: "")
@@ -151,6 +163,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             item.state = (item.representedObject as? String == currentLauncherHotkey) ? .on : .off
         }
         clipboardToggleItem.state = Settings.clipboardHistoryEnabled ? .on : .off
+        llmToggleItem.state = Settings.llmRefineEnabled ? .on : .off
         if isAppBundle {
             loginItem.isEnabled = true
             switch SMAppService.mainApp.status {
@@ -191,6 +204,15 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     @objc private func toggleClipboardHistory() {
         Settings.clipboardHistoryEnabled.toggle()
         clipboardHistoryChanged?()
+    }
+
+    // Daemon 每次识别现读 Settings.resolvedLLMRefiner()，开关/配置改完即生效，无需通知。
+    @objc private func toggleLLMRefine() {
+        Settings.llmRefineEnabled.toggle()
+    }
+
+    @objc private func openLLMSettings() {
+        llmSettings.show()
     }
 
     @objc private func pickLauncherHotkey(_ sender: NSMenuItem) {
