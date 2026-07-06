@@ -3,16 +3,21 @@ import AppKit
 // MARK: - Launcher UI（迁移自 WayLauncher）
 // 原版是「热键启动进程、用完 NSApp.terminate」的独立 app；整合进常驻菜单栏 app 后
 // 改为 show/hide 模型：全局热键 toggle，执行/ESC/失焦都只收窗口，绝不退进程。
-// 关窗时把激活权还给唤起前的 app（accessory app 关掉 key window 焦点会悬空）。
+//
+// 键盘焦点：后台 accessory app 调 NSApp.activate 受 cooperative activation 限制
+// （event tap 回调触发的激活会被系统忽略——窗口可见但键盘仍流向原前台 app）。
+// Spotlight 式正解：NSPanel(.nonactivatingPanel) + canBecomeKey，panel 不激活
+// app 即可接管键盘；原 app 全程保持 active，收窗后键盘自动归还，无需恢复焦点。
 
 enum LauncherState {
     case main
     case passFields(passName: String, fields: [PassField])
 }
 
-final class LauncherWindow: NSWindow {
+final class LauncherWindow: NSPanel {
+    // borderless 默认不可成 key；nonactivating panel 需显式允许才能接收键盘输入。
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+    override var canBecomeMain: Bool { false }
 }
 
 final class LauncherSearchFieldCell: NSSearchFieldCell {
@@ -66,8 +71,8 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     /// 递增代号让上一次 show 的后台刷新结果不覆盖新一轮（常驻复用，异步回调可能跨 show 到达）。
     private var loadGeneration = 0
 
-    /// 收窗回调（restoreFocus: 是否把激活权还给唤起前的 app），由 LauncherController 注入。
-    var onDismiss: ((_ restoreFocus: Bool) -> Void)?
+    /// 收窗回调，由 LauncherController 注入。
+    var onDismiss: (() -> Void)?
     /// 读 pass 字段时 gpg pinentry 可能弹窗抢 key，暂停「失焦即收窗」。
     var setSuppressHideOnResignKey: ((Bool) -> Void)?
 
@@ -234,7 +239,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
             activateSelected()
             return true
         case #selector(NSResponder.cancelOperation(_:)):
-            onDismiss?(true)
+            onDismiss?()
             return true
         default:
             return false
@@ -321,7 +326,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     private func handleNavigationKey(_ event: NSEvent) -> Bool {
         switch event.keyCode {
         case 53: // Escape
-            onDismiss?(true)
+            onDismiss?()
             return true
         case 36, 76: // Return / Enter
             activateSelected()
@@ -365,7 +370,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         case .passFields(_, let fields):
             guard let field = fields.first(where: { $0.title == item.title }) else { return }
             copyToClipboard(field.value)
-            onDismiss?(true)
+            onDismiss?()
         }
     }
 
@@ -374,8 +379,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         case .app:
             AppCatalog.launchApp(named: item.value) { [weak self] success in
                 if success {
-                    // 新 app 自己激活，不用还焦点。
-                    self?.onDismiss?(false)
+                    self?.onDismiss?()
                 } else {
                     self?.showStatus("Unable to open \(item.title)")
                 }
@@ -385,7 +389,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         case .shortcut:
             ShortcutsModule.runShortcut(named: item.value) { [weak self] success in
                 if success {
-                    self?.onDismiss?(false)
+                    self?.onDismiss?()
                 } else {
                     self?.showStatus("Unable to run shortcut \(item.title)")
                 }
@@ -420,7 +424,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     private func doAsyncAndDismiss(_ work: @escaping () throws -> Void) {
         do {
             try work()
-            onDismiss?(false)
+            onDismiss?()
         } catch {
             showStatus("Failed: \(error.localizedDescription)")
         }
@@ -441,9 +445,9 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     }
 
     private func reactivateLauncherWindow() {
+        // gpg pinentry 等外部弹窗可能抢走 key，取回即可（nonactivating panel 无需 activate）。
         view.window?.makeKeyAndOrderFront(nil)
         view.window?.makeFirstResponder(searchField)
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func loadPassFields(passName: String) -> [PassField]? {
@@ -470,15 +474,13 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
 final class LauncherController: NSObject, NSWindowDelegate {
     private let window: LauncherWindow
     private let controller: LauncherViewController
-    /// 唤起前的前台 app：收窗时把激活权还回去（accessory app 关 key window 后焦点悬空）。
-    private var previousApp: NSRunningApplication?
     private var suppressHideOnResignKey = false
 
     override init() {
         controller = LauncherViewController()
         window = LauncherWindow(
             contentRect: NSRect(x: 0, y: 0, width: 720, height: 460),
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
@@ -487,12 +489,14 @@ final class LauncherController: NSObject, NSWindowDelegate {
         window.backgroundColor = .clear
         window.hasShadow = true
         window.level = .floating
+        window.isFloatingPanel = true
+        window.hidesOnDeactivate = false            // accessory app 永不 active，默认 true 会把 panel 藏掉
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isReleasedWhenClosed = false
         super.init()
         window.delegate = self
-        controller.onDismiss = { [weak self] restoreFocus in
-            self?.hide(restoreFocus: restoreFocus)
+        controller.onDismiss = { [weak self] in
+            self?.hide()
         }
         controller.setSuppressHideOnResignKey = { [weak self] suppress in
             self?.suppressHideOnResignKey = suppress
@@ -501,33 +505,27 @@ final class LauncherController: NSObject, NSWindowDelegate {
 
     func toggle() {
         if window.isVisible {
-            hide(restoreFocus: true)
+            hide()
         } else {
             show()
         }
     }
 
     func show() {
-        previousApp = NSWorkspace.shared.frontmostApplication
         controller.prepareForShow()
         window.center()
+        // nonactivating panel：makeKey 即接管键盘，不激活 app、不打扰原前台 app。
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
         controller.focusSearchField()
     }
 
-    func hide(restoreFocus: Bool) {
+    func hide() {
         guard window.isVisible else { return }
-        window.orderOut(nil)
-        if restoreFocus {
-            previousApp?.activate()
-        }
-        previousApp = nil
+        window.orderOut(nil)   // 原 app 一直 active，键盘焦点自动归还
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        // 用户点了别处：直接收窗，不抢回焦点。
         guard !suppressHideOnResignKey else { return }
-        hide(restoreFocus: false)
+        hide()
     }
 }
