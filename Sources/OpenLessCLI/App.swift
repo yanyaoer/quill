@@ -157,6 +157,8 @@ struct OpenLessApp {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let options: CLIOptions
+    /// delegate 在 main() 早期创建，≈进程启动时刻；用于启动耗时日志（回归可量化）。
+    private let launchedAt = Date()
     private var statusMenu: StatusMenuController?
     private var capsule: CapsuleController?
     private var daemon: DictationDaemon?
@@ -197,17 +199,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = StatusMenuController()
         statusMenu = menu
 
-        // 权限缺失不 exit：登录项没有 launchd KeepAlive 的拉起语义，
-        // 改为菜单栏提示 + 轮询，用户到系统设置授权后自动就绪。
-        while !(await PermissionHelper.ensureSpeechRecognitionPermission()) {
-            menu.setState(.blocked("缺语音识别权限 — 系统设置 → 隐私与安全性"))
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-        }
-        while !(await PermissionHelper.ensureMicrophonePermission()) {
-            menu.setState(.blocked("缺麦克风权限 — 系统设置 → 隐私与安全性"))
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-        }
-
+        // —— 第一阶段：无权限依赖的组件先就绪 ——
+        // 启动器/剪贴板/Carbon 热键不需要任何 TCC 权限，绝不能排在权限等待之后：
+        // 登录启动时 tccd/音频子系统冷启动可达数百 ms，权限瞬时 false 还会睡 3s
+        // 重试，⌘Space/⇧⌘V 的可用时刻会被无关的权限门拖住。
         let capsule = CapsuleController()
         self.capsule = capsule
         let monitor = HotkeyMonitor()
@@ -243,6 +238,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             clipboard.syncEnabled()
             launcherHotkeys.reregister()
         }
+        fputs(String(format: "[startup] 启动器/剪贴板/热键就绪（%.0fms）\n",
+                     Date().timeIntervalSince(launchedAt) * 1000), stderr)
 
         let daemon = DictationDaemon(
             capsule: capsule,
@@ -261,6 +258,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Task { await daemon.run(events: monitor.events) }
 
+        // —— 第二阶段：听写权限门（只 gate 录音链路，上面的功能已可用）——
+        // 权限缺失不 exit：登录项没有 launchd KeepAlive 的拉起语义，
+        // 改为菜单栏提示 + 轮询，用户到系统设置授权后自动就绪。
+        while !(await PermissionHelper.ensureSpeechRecognitionPermission()) {
+            menu.setState(.blocked("缺语音识别权限 — 系统设置 → 隐私与安全性"))
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+        while !(await PermissionHelper.ensureMicrophonePermission()) {
+            menu.setState(.blocked("缺麦克风权限 — 系统设置 → 隐私与安全性"))
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+
         // 辅助功能监督循环：启动期等待授权；运行期被撤销时停掉 event tap 进 blocked，
         // 重新授权后自动重建 tap 恢复（登录项没有 launchd 拉起语义，全靠进程内自愈）。
         PermissionHelper.requestAccessibilityPrompt()
@@ -272,7 +281,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try monitor.start()
                     tapRunning = true
                     menu.setState(.idle)
-                    print("OpenLess 已就绪。长按 \(Settings.hotkey.rawValue) 录音（\(options.localeOverride ?? Settings.locale)），+Shift 走 \(Settings.backendKind.menuTitle)，启动器热键 \(Settings.launcherHotkey.menuTitle)，剪贴板历史 \(Settings.clipboardHistoryEnabled ? "⇧⌘V" : "已停用")。")
+                    print(String(format: "OpenLess 已就绪（%.0fms）。长按 \(Settings.hotkey.rawValue) 录音（\(options.localeOverride ?? Settings.locale)），+Shift 走 \(Settings.backendKind.menuTitle)，启动器热键 \(Settings.launcherHotkey.menuTitle)，剪贴板历史 \(Settings.clipboardHistoryEnabled ? "⇧⌘V" : "已停用")。",
+                                 Date().timeIntervalSince(launchedAt) * 1000))
                 } catch {
                     menu.setState(.blocked("缺辅助功能权限 — 系统设置 → 辅助功能"))
                 }

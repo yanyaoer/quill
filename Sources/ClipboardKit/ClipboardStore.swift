@@ -242,10 +242,10 @@ public final class ClipboardStore: Sendable {
     }
 
     private func setupSchema(_ db: OpaquePointer?) throws {
-        // auto_vacuum 写进 db header，必须在建表前设置才对本库生效。
+        // auto_vacuum/journal_mode 写进 db header/文件，建表前设置一次即可；
+        // synchronous 是连接级属性，放 withDatabase 对每个短连接生效。
         try exec("PRAGMA auto_vacuum = INCREMENTAL", db)
         try exec("PRAGMA journal_mode = WAL", db)
-        try exec("PRAGMA synchronous = NORMAL", db)
         try exec("""
         CREATE TABLE IF NOT EXISTS history (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -273,6 +273,8 @@ public final class ClipboardStore: Sendable {
         }
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 1000)
+        // WAL 下 NORMAL 足够安全（掉电不损坏，最多丢最后一笔）；FULL 每次提交双 fsync。
+        try? exec("PRAGMA synchronous = NORMAL", db)
         return try body(db)
     }
 
