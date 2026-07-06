@@ -86,6 +86,35 @@ final class ClipboardStoreTests: XCTestCase {
         XCTAssertNil(store.payload(id: 12345))
     }
 
+    func testTogglePinReturnsStateAndSortsPinnedFirst() {
+        store.save(kind: .text, text: "old", blob: nil, preview: "old", now: Date(timeIntervalSince1970: 1000))
+        store.save(kind: .text, text: "new", blob: nil, preview: "new", now: Date(timeIntervalSince1970: 2000))
+        guard let old = store.recentSummaries(limit: 10).last else { return XCTFail("缺少条目") }
+        XCTAssertEqual(store.togglePin(id: old.id), true)
+        XCTAssertEqual(store.recentSummaries(limit: 10).map(\.preview), ["old", "new"])   // 置顶浮到最前
+        XCTAssertEqual(store.togglePin(id: old.id), false)
+        XCTAssertEqual(store.recentSummaries(limit: 10).map(\.preview), ["new", "old"])   // 取消后回归时序
+        XCTAssertNil(store.togglePin(id: 99999))
+    }
+
+    func testPinnedExemptFromTTLAndCountTrim() {
+        let old = Date(timeIntervalSince1970: 0)
+        store.save(kind: .image, text: nil, blob: Data([1]), preview: "pinned-image", now: old)
+        store.save(kind: .text, text: "pinned-text", blob: nil, preview: "pinned-text", now: old)
+        for item in store.recentSummaries(limit: 10) {
+            XCTAssertEqual(store.togglePin(id: item.id), true)
+        }
+        for i in 0..<5 {
+            store.save(kind: .text, text: "item-\(i)", blob: nil, preview: "item-\(i)",
+                       now: Date(timeIntervalSince1970: Double(100 + i)))
+        }
+        // TTL 早已超期、上限 2 也容不下 4 条——但置顶的图片/文本都必须活下来，
+        // 且不占未置顶条目的配额（未置顶保留最近 2 条）。
+        store.trim(maxItems: 2, nonTextTTL: 7 * 86400, now: Date(timeIntervalSince1970: 30 * 86400))
+        let previews = store.recentSummaries(limit: 10).map(\.preview)
+        XCTAssertEqual(Set(previews), ["pinned-image", "pinned-text", "item-4", "item-3"])
+    }
+
     func testTextWithEmbeddedNulRoundTripsAndDoesNotCollide() {
         store.save(kind: .text, text: "abc\0def", blob: nil, preview: "abc")
         guard let item = store.recentSummaries(limit: 1).first else { return XCTFail("缺少条目") }

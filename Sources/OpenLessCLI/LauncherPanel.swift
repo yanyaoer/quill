@@ -21,6 +21,16 @@ final class LauncherPanel: NSPanel {
     // 不变量 2：borderless 默认不可成 key；nonactivating panel 需显式允许接收键盘。
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// 窗口层按键拦截（先于 responder chain）：⌥P 之类的 Option 组合键会被
+    /// field editor 当作字符输入（⌥P → π），到不了 doCommandBy/keyDown，
+    /// 只能在 sendEvent 拦。返回 true 表示已消费。
+    var onKeyDown: ((NSEvent) -> Bool)?
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, onKeyDown?(event) == true { return }
+        super.sendEvent(event)
+    }
 }
 
 final class LauncherSearchFieldCell: NSSearchFieldCell {

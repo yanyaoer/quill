@@ -82,7 +82,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
             uiState = .clipboard
             searchField.placeholderString = "Search clipboard history..."
             allClipboardItems = clipboard?.summaries() ?? []
-            statusLabel.stringValue = allClipboardItems.isEmpty ? "剪贴板历史为空" : ""
+            statusLabel.stringValue = allClipboardItems.isEmpty ? "剪贴板历史为空" : "回车粘贴 · ⌥P 置顶/取消"
             applyFilter("")
             return
         case .main:
@@ -323,6 +323,34 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         super.keyDown(with: event)
     }
 
+    /// 窗口 sendEvent 层的组合键（LauncherPanel.onKeyDown 注入）。
+    /// ⌥P：剪贴板模式下置顶/取消置顶选中条目（Maccy 同款快捷键）。
+    func handlePanelChord(_ event: NSEvent) -> Bool {
+        guard case .clipboard = uiState,
+              event.modifierFlags.contains(.option),
+              !event.modifierFlags.contains(.command),
+              event.charactersIgnoringModifiers?.lowercased() == "p" else { return false }
+        togglePinSelected()
+        return true
+    }
+
+    private func togglePinSelected() {
+        let row = tableView.selectedRow
+        guard row >= 0, row < clipboardRows.count,
+              let clipboard else { return }
+        let item = clipboardRows[row]
+        guard let pinned = clipboard.togglePin(id: item.id) else { return }
+        // 置顶改变排序，整体重载后把选中还给同一条目，方向键导航状态保持。
+        allClipboardItems = clipboard.summaries()
+        applyFilter(searchField.stringValue)
+        if let newRow = clipboardRows.firstIndex(where: { $0.id == item.id }) {
+            tableView.selectRowIndexes(IndexSet(integer: newRow), byExtendingSelection: false)
+            tableView.scrollRowToVisible(newRow)
+            candidateNavigationActive = true
+        }
+        statusLabel.stringValue = pinned ? "已置顶（不占容量配额、不过期）" : "已取消置顶"
+    }
+
     private func handleNavigationKey(_ event: NSEvent) -> Bool {
         switch event.keyCode {
         case 53: // Escape
@@ -382,7 +410,8 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         guard row < rowCount else { return nil }
         if case .clipboard = uiState {
             let item = clipboardRows[row]
-            return makeCell(title: item.preview, subtitle: Self.clipboardSubtitle(item))
+            return makeCell(title: (item.pinned ? "📌 " : "") + item.preview,
+                            subtitle: Self.clipboardSubtitle(item))
         }
         let item = filteredItems[row]
         return makeCell(title: item.title, subtitle: item.subtitle)

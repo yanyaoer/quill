@@ -139,6 +139,11 @@ final class ClipboardHistory {
         store.recentSummaries(limit: Settings.clipboardMaxItems)
     }
 
+    /// ⌥P：置顶条目排列在前，且不占条数配额、不受非文本 TTL 影响。返回新状态。
+    func togglePin(id: Int64) -> Bool? {
+        store.togglePin(id: id)
+    }
+
     /// 面板收窗后调用：写回剪贴板并模拟 ⌘V。写回不带忽略标记，会被自身轮询
     /// 捕获 → 去重 bump 浮顶（Maccy 同款：粘贴过的条目回到列表顶部）。
     func paste(id: Int64) async {

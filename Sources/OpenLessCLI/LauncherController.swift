@@ -32,6 +32,9 @@ final class LauncherController: NSObject, NSWindowDelegate {
         panel.isReleasedWhenClosed = false
         super.init()
         panel.delegate = self
+        panel.onKeyDown = { [weak self] event in
+            self?.controller.handlePanelChord(event) ?? false
+        }
         controller.onDismiss = { [weak self] in
             self?.hide()
         }

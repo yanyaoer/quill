@@ -17,6 +17,7 @@ public struct ClipboardItemSummary: Equatable, Sendable {
     public let preview: String
     public let copyCount: Int
     public let lastCopiedAt: Date
+    public let pinned: Bool
 }
 
 /// 粘贴回写用的完整内容，选中时按 id 单独取。
@@ -86,13 +87,13 @@ public final class ClipboardStore: Sendable {
         }
     }
 
-    /// 最近条目（新→旧），供面板列表与内存过滤。
+    /// 最近条目（置顶在前，其余新→旧），供面板列表与内存过滤。
     public func recentSummaries(limit: Int) -> [ClipboardItemSummary] {
         (try? withDatabase { db in
             let sql = """
-            SELECT id, kind, preview, copy_count, last_copied_at
+            SELECT id, kind, preview, copy_count, last_copied_at, pinned
             FROM history
-            ORDER BY last_copied_at DESC, id DESC
+            ORDER BY pinned DESC, last_copied_at DESC, id DESC
             LIMIT ?
             """
             var statement: OpaquePointer?
@@ -111,11 +112,40 @@ public final class ClipboardStore: Sendable {
                     kind: kind,
                     preview: columnText(statement, 2),
                     copyCount: Int(sqlite3_column_int64(statement, 3)),
-                    lastCopiedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 4))
+                    lastCopiedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 4)),
+                    pinned: sqlite3_column_int64(statement, 5) != 0
                 ))
             }
             return items
         }) ?? []
+    }
+
+    /// 置顶开关；置顶条目豁免条数上限与非文本 TTL（Maccy 的 pin 同款语义）。
+    /// 返回切换后的状态；id 不存在返回 nil。
+    public func togglePin(id: Int64) -> Bool? {
+        (try? withDatabase { db -> Bool? in
+            let updateSQL = "UPDATE history SET pinned = 1 - pinned WHERE id = ?"
+            var update: OpaquePointer?
+            guard sqlite3_prepare_v2(db, updateSQL, -1, &update, nil) == SQLITE_OK else {
+                throw SQLiteError.prepare(message: errorMessage(db))
+            }
+            defer { sqlite3_finalize(update) }
+            sqlite3_bind_int64(update, 1, id)
+            guard sqlite3_step(update) == SQLITE_DONE else {
+                throw SQLiteError.step(message: errorMessage(db))
+            }
+            guard sqlite3_changes(db) > 0 else { return nil }
+
+            let querySQL = "SELECT pinned FROM history WHERE id = ?"
+            var query: OpaquePointer?
+            guard sqlite3_prepare_v2(db, querySQL, -1, &query, nil) == SQLITE_OK else {
+                throw SQLiteError.prepare(message: errorMessage(db))
+            }
+            defer { sqlite3_finalize(query) }
+            sqlite3_bind_int64(query, 1, id)
+            guard sqlite3_step(query) == SQLITE_ROW else { return nil }
+            return sqlite3_column_int64(query, 0) != 0
+        }) ?? nil
     }
 
     /// 选中粘贴时取完整内容（含 blob）。
@@ -140,9 +170,10 @@ public final class ClipboardStore: Sendable {
     }
 
     /// 容量闸门：非文本超期删除 + 条数截断 + 空页归还。每次捕获后调用（都是索引命中的小操作）。
+    /// 置顶条目豁免两道闸（也不占条数配额）。
     public func trim(maxItems: Int, nonTextTTL: TimeInterval, now: Date = Date()) {
         try? withDatabase { db in
-            let expireSQL = "DELETE FROM history WHERE kind != 'text' AND last_copied_at < ?"
+            let expireSQL = "DELETE FROM history WHERE kind != 'text' AND pinned = 0 AND last_copied_at < ?"
             var expire: OpaquePointer?
             guard sqlite3_prepare_v2(db, expireSQL, -1, &expire, nil) == SQLITE_OK else {
                 throw SQLiteError.prepare(message: errorMessage(db))
@@ -154,8 +185,8 @@ public final class ClipboardStore: Sendable {
             }
 
             let overflowSQL = """
-            DELETE FROM history WHERE id NOT IN (
-                SELECT id FROM history ORDER BY last_copied_at DESC, id DESC LIMIT ?
+            DELETE FROM history WHERE pinned = 0 AND id NOT IN (
+                SELECT id FROM history WHERE pinned = 0 ORDER BY last_copied_at DESC, id DESC LIMIT ?
             )
             """
             var overflow: OpaquePointer?
@@ -199,9 +230,12 @@ public final class ClipboardStore: Sendable {
             blob BLOB,
             hash TEXT NOT NULL UNIQUE,
             copy_count INTEGER NOT NULL DEFAULT 1,
-            last_copied_at REAL NOT NULL
+            last_copied_at REAL NOT NULL,
+            pinned INTEGER NOT NULL DEFAULT 0
         )
         """, db)
+        // 无 pinned 列的旧库升级；列已存在时报 duplicate column，忽略即可。
+        try? exec("ALTER TABLE history ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0", db)
         try exec("CREATE INDEX IF NOT EXISTS idx_history_recent ON history(last_copied_at DESC)", db)
     }
 
