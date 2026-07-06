@@ -198,6 +198,10 @@ final class HotkeyMonitor {
 
     let events: AsyncStream<HotkeyEvent>
     private let continuation: AsyncStream<HotkeyEvent>.Continuation
+    /// ⌘C/⌘X 按下提示（主线程回调；只提示、不吞事件）：剪贴板历史借此把捕获延迟
+    /// 从轮询的最差 500ms 压到 ~150ms。注入方负责 hop 到 @MainActor。
+    /// 键码是位置码（ANSI 布局的 C/X），Dvorak 等布局命不中也无妨——轮询兜底。
+    var onCopyKeystroke: (() -> Void)?
     /// 听写热键是否按住（主线程访问）。默认右 Cmd 与 ⌘Space 组合冲突：
     /// 录音持键中再敲 Space 会命中 Carbon 热键，装配层据此短路启动器。
     var isDictationKeyHeld: Bool { isHeld }
@@ -292,6 +296,15 @@ final class HotkeyMonitor {
                 guard escDownSwallowed else { return true }
                 escDownSwallowed = false
                 return false
+            case 7, 8:
+                // X / C：⌘X/⌘C 会写剪贴板，提示历史立即检查（事件原样放行；
+                // 自动重复不重复提示，changeCount 守卫让多余检查零成本）。
+                if type == .keyDown,
+                   event.flags.contains(.maskCommand),
+                   event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                    onCopyKeystroke?()
+                }
+                return true
             default:
                 return true
             }

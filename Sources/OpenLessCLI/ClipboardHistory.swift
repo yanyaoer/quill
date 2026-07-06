@@ -57,6 +57,18 @@ final class ClipboardHistory {
 
     // MARK: 捕获
 
+    /// ⌘C/⌘X 按键提示（HotkeyMonitor 注入）：稍候立即检查一次——复制内容要等前台 app
+    /// 处理完按键才落盘，故延迟 150ms。右键「拷贝」/程序性写入不经键盘，仍由轮询兜底；
+    /// checkPasteboard 有 changeCount 守卫，提示与轮询撞车时后到者为 no-op。
+    func checkSoon() {
+        guard timer != nil else { return }   // 已停用则不检查
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard let self, self.timer != nil else { return }   // 睡眠期间被停用则放弃
+            self.checkPasteboard()
+        }
+    }
+
     private func checkPasteboard() {
         let pasteboard = NSPasteboard.general
         guard pasteboard.changeCount != changeCount else { return }

@@ -214,8 +214,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.monitor = monitor
 
         // 剪贴板历史：0.5s 轮询捕获进 SQLite，⇧⌘V 面板与启动器共用（LauncherMode.clipboard）。
+        // event tap 的 ⌘C/⌘X 提示把捕获延迟压到 ~150ms（tap 未运行/非键盘复制由轮询兜底）。
         let clipboard = ClipboardHistory()
         self.clipboard = clipboard
+        monitor.onCopyKeystroke = {
+            Task { @MainActor in clipboard.checkSoon() }
+        }
 
         // 启动器：Carbon 系统级热键（默认 ⌘Space，需未被 Spotlight/输入法占用）与菜单项都走 toggle。
         let launcher = LauncherController(clipboard: clipboard)
