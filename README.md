@@ -44,6 +44,12 @@ ditto dist/OpenLess.app /Applications/OpenLess.app
 open /Applications/OpenLess.app
 ```
 
+日常迭代一条命令（构建 → 杀旧实例并等其退出 → 替换 → 重启；直接 `killall && open` 会撞 Launch Services 的 -600 竞态）：
+
+```bash
+CODESIGN_ID="OpenLess Dev" ./scripts/build-app.sh --install
+```
+
 首次打开后：
 
 1. 按提示授予「麦克风」「语音识别」权限（系统自动弹窗）；
