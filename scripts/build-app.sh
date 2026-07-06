@@ -13,6 +13,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# 尽早失败：指定的签名身份不存在时，codesign 会在拷贝完成后才报
+# "no identity found"，留下一个看似成功、实为 ad-hoc 的半成品。
+if [[ -n "${CODESIGN_ID:-}" ]] && ! security find-identity -v -p codesigning | grep -qF "$CODESIGN_ID"; then
+  echo "错误：钥匙串中没有代码签名身份 \"$CODESIGN_ID\"。" >&2
+  echo "一次性创建：钥匙串访问 → 证书助理 → 创建证书 → 名称 \"$CODESIGN_ID\"、证书类型「代码签名」→ 存入登录钥匙串。" >&2
+  echo "或不带 CODESIGN_ID 运行改用 ad-hoc 签名（每次重建需到系统设置重新勾选辅助功能）。" >&2
+  exit 1
+fi
+
 swift build -c release
 
 APP=dist/OpenLess.app
