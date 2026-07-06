@@ -7,6 +7,7 @@ import Foundation
 struct CLIOptions {
     var onceAudioPath: String?
     var localeOverride: String?
+    var dumpCandidates = false
 }
 
 enum CLIError: Error, CustomStringConvertible {
@@ -29,13 +30,15 @@ enum CLIError: Error, CustomStringConvertible {
       openless-cli [--locale <id>] [--once /path/audio.wav]
 
     Options:
-      --once <path>   识别一个音频文件后退出（调试 / 预热权限与语言资源）
-      --locale <id>   本次运行的识别语言覆盖，例如 zh-CN、en-US
-      --help, -h      显示帮助
+      --once <path>       识别一个音频文件后退出（调试 / 预热权限与语言资源）
+      --locale <id>       本次运行的识别语言覆盖，例如 zh-CN、en-US
+      --dump-candidates   打印启动器候选索引后退出（调试）
+      --help, -h          显示帮助
 
     配置持久化在 UserDefaults（菜单栏或 defaults write 均可改）：
       defaults write com.openless.cli hotkey right-command   # 触发键
-      defaults write com.openless.cli locale zh-CN           # 识别语言（兼源语言）
+      defaults write com.openless.cli launcherHotkey cmd-space  # 启动器热键（cmd|option|control|cmd-shift + -space，disabled 停用）
+      defaults write com.openless.cli locale zh-CN           # 识别语言（兼源语言；菜单栏「识别语言」可切换）
       defaults write com.openless.cli backend apple          # +Shift: apple|gemini|command|none
       defaults write com.openless.cli translateTarget en-US  # Apple 翻译目标语言
       defaults write com.openless.cli geminiModel \(Settings.defaultGeminiModel)
@@ -64,6 +67,8 @@ func parseArguments(_ args: [String]) throws -> CLIOptions {
             i += 1
             guard i < args.count else { throw CLIError.invalidArgument("--once 需要音频文件路径") }
             options.onceAudioPath = args[i]
+        case "--dump-candidates":
+            options.dumpCandidates = true
         default:
             throw CLIError.invalidArgument("未知参数：\(args[i])")
         }
@@ -95,6 +100,17 @@ struct OpenLessApp {
             Foundation.exit(2)
         }
 
+        // --dump-candidates：打印启动器候选索引后退出，不需要 NSApplication。
+        if options.dumpCandidates {
+            let provider = CandidateProvider()
+            let cachedItems = provider.loadCachedCandidates()
+            let items = provider.shouldRefresh(cachedItems: cachedItems) ? provider.refreshCandidates() : cachedItems
+            for item in items {
+                print("\(item.subtitle)\t\(item.title)")
+            }
+            return
+        }
+
         // 菜单栏/胶囊窗口需要 NSApplication + 主 run loop 服务。
         // .accessory：无 Dock 图标（.app 形态由 LSUIElement 静态声明，裸二进制靠这里）；
         // CGEvent.tapCreate 的 source 挂在 CFRunLoopGetMain，由 app.run() 一并驱动。
@@ -112,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var capsule: CapsuleController?
     private var daemon: DictationDaemon?
     private var monitor: HotkeyMonitor?
+    private var launcher: LauncherController?
 
     init(options: CLIOptions) {
         self.options = options
@@ -160,6 +177,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.capsule = capsule
         let monitor = HotkeyMonitor()
         self.monitor = monitor
+
+        // 启动器：全局热键（默认 ⌘Space）与菜单项都走 toggle。
+        let launcher = LauncherController()
+        self.launcher = launcher
+        monitor.onLauncher = { Task { @MainActor in launcher.toggle() } }
+        menu.openLauncher = { launcher.toggle() }
 
         let daemon = DictationDaemon(
             capsule: capsule,

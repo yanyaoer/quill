@@ -53,12 +53,45 @@ enum ModifierHotkey: String, CaseIterable, Sendable {
     }
 }
 
+/// 启动器全局热键候选项（修饰键 + Space）。默认 ⌘Space；被系统 Spotlight/输入法
+/// 占用的组合靠 event tap 吞事件抢先拦截，无需用户改系统设置。
+enum LauncherHotkey: String, CaseIterable, Sendable {
+    case cmdSpace = "cmd-space"
+    case optionSpace = "option-space"
+    case controlSpace = "control-space"
+    case cmdShiftSpace = "cmd-shift-space"
+    case disabled = "disabled"
+
+    var menuTitle: String {
+        switch self {
+        case .cmdSpace: return "⌘ Space"
+        case .optionSpace: return "⌥ Space"
+        case .controlSpace: return "⌃ Space"
+        case .cmdShiftSpace: return "⇧⌘ Space"
+        case .disabled: return "停用"
+        }
+    }
+
+    /// nil = 停用。匹配要求四大修饰键与此完全一致（⌘Space 不误吞 ⇧⌘Space）。
+    var requiredFlags: CGEventFlags? {
+        switch self {
+        case .cmdSpace: return .maskCommand
+        case .optionSpace: return .maskAlternate
+        case .controlSpace: return .maskControl
+        case .cmdShiftSpace: return [.maskShift, .maskCommand]
+        case .disabled: return nil
+        }
+    }
+}
+
 enum HotkeyEvent: Sendable {
     /// 携带按下时刻：daemon 忙（识别/翻译/粘贴）时事件在流里排队，
     /// 消费方据此丢弃排队过久的按下，避免事后补跑幻影录音会话。
     case pressed(at: Date)
     /// released 自带本次会话是否出现过 Shift，消费方无需回读监视器状态。
     case released(shiftSeen: Bool)
+    /// 录音中按 ESC：丢弃会话，不识别、不粘贴。随后的 released 由 daemon 的 session 守卫吞掉。
+    case cancelled
 }
 
 /// 按/松事件写入单一 AsyncStream，由 DictationDaemon 内一个 task 顺序消费——
@@ -81,6 +114,12 @@ final class HotkeyMonitor {
     private let continuation: AsyncStream<HotkeyEvent>.Continuation
     private var isHeld = false
     private var isShiftHeld = false
+    // ESC 的 keyUp 只吞与被吞 keyDown 配对的那一次，避免前台 app 收到孤儿 keyUp/残留幻影按键。
+    private var escDownSwallowed = false
+    // launcher 热键（Space）同样配对吞 keyUp。
+    private var launcherDownSwallowed = false
+    /// 启动器热键命中回调（tap 回调在主 run loop 调用；注入方负责 hop 到 @MainActor）。
+    var onLauncher: (() -> Void)?
     // 记录本次 session 中是否出现过 Shift（不依赖按键顺序）
     private var sessionShiftSeen = false
     private var eventTap: CFMachPort?
@@ -93,11 +132,13 @@ final class HotkeyMonitor {
 
     func start() throws {
         let mask = (1 << CGEventType.flagsChanged.rawValue)
+                 | (1 << CGEventType.keyDown.rawValue)
+                 | (1 << CGEventType.keyUp.rawValue)
         let callback: CGEventTapCallBack = { _, type, event, userInfo in
             guard let userInfo else { return Unmanaged.passUnretained(event) }
             let monitor = Unmanaged<HotkeyMonitor>.fromOpaque(userInfo).takeUnretainedValue()
-            monitor.handle(type: type, event: event)
-            return Unmanaged.passUnretained(event)
+            // handle 返回 false = 吞掉事件（.defaultTap 回调返回 nil 即删除）。
+            return monitor.handle(type: type, event: event) ? Unmanaged.passUnretained(event) : nil
         }
 
         let userInfo = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
@@ -127,6 +168,8 @@ final class HotkeyMonitor {
             isHeld = false
             continuation.yield(.released(shiftSeen: sessionShiftSeen))
         }
+        escDownSwallowed = false   // tap 拆除后 keyUp 收不到了，别把配对标记带进下次 start
+        launcherDownSwallowed = false
         if let runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
         }
@@ -138,12 +181,57 @@ final class HotkeyMonitor {
         eventTap = nil
     }
 
-    private func handle(type: CGEventType, event: CGEvent) {
+    /// 返回值：true = 事件放行，false = 吞掉（仅录音期间的 ESC）。
+    private func handle(type: CGEventType, event: CGEvent) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: true) }
-            return
+            return true
         }
-        guard type == .flagsChanged else { return }
+
+        if type == .keyDown || type == .keyUp {
+            switch CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode)) {
+            case 53:
+                // ESC 取消录音。录音期间修饰键必然按住，不按 flags 过滤（否则功能失效）；
+                // 副作用是录音瞬间 Cmd+Opt+Esc 不可用，录音短暂且用户主动，可接受。
+                // 另：secure input（密码框）不派发 keyDown 给 tap，ESC 取消在其中失效，无害。
+                if type == .keyDown {
+                    guard isHeld else { return true }        // 非录音期间 ESC 原样放行
+                    // 自动重复只吞不投递、也不置配对标记：录音前就按住的 ESC 首次 keyDown
+                    // 已放行给前台，若 autorepeat 置位会连 keyUp 一起吞掉，前台残留幻影按键。
+                    if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                        continuation.yield(.cancelled)
+                        escDownSwallowed = true
+                    }
+                    return false
+                }
+                // 录音开始前就按住的 ESC，其 keyUp 照常放行。
+                guard escDownSwallowed else { return true }
+                escDownSwallowed = false
+                return false
+            case 49:
+                // Space：启动器热键。吞事件即抢在 Spotlight/输入法切换之前。
+                if type == .keyUp {
+                    guard launcherDownSwallowed else { return true }
+                    launcherDownSwallowed = false
+                    return false
+                }
+                let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+                // 已吞按下的后续自动重复一并吞（否则松开修饰键后空格连发漏进前台/搜索框）。
+                if launcherDownSwallowed && isRepeat { return false }
+                guard !isHeld,                            // 录音持键中（如右 Cmd）按 Space 不是热键
+                      let required = Settings.launcherHotkey.requiredFlags,
+                      event.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]) == required,
+                      !isRepeat
+                else { return true }
+                launcherDownSwallowed = true
+                onLauncher?()
+                return false
+            default:
+                return true
+            }
+        }
+
+        guard type == .flagsChanged else { return true }
 
         // 同步外部配置变更（菜单 / defaults write）；didSet 处理持键中切换的补发。
         let configured = Settings.hotkey
@@ -161,7 +249,7 @@ final class HotkeyMonitor {
             sessionShiftSeen = true
         }
 
-        guard keyCode == hotkey.keyCode else { return }
+        guard keyCode == hotkey.keyCode else { return true }
 
         let flags = event.flags
         let active: Bool
@@ -184,5 +272,6 @@ final class HotkeyMonitor {
             isHeld = false
             continuation.yield(.released(shiftSeen: sessionShiftSeen))
         }
+        return true
     }
 }

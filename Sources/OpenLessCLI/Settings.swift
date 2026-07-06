@@ -19,6 +19,26 @@ enum BackendKind: String, CaseIterable {
     }
 }
 
+/// 识别语言菜单候选项。rawValue 即写入 Settings.locale 的 locale 标识，
+/// 由 SpeechTranscriber.supportedLocale(equivalentTo:) 归一化到实际支持的变体。
+enum DictationLanguage: String, CaseIterable {
+    case english = "en-US"
+    case simplifiedChinese = "zh-CN"
+    case traditionalChinese = "zh-TW"
+    case japanese = "ja-JP"
+    case korean = "ko-KR"
+
+    var menuTitle: String {
+        switch self {
+        case .english: return "英语"
+        case .simplifiedChinese: return "简体中文"
+        case .traditionalChinese: return "繁体中文"
+        case .japanese: return "日语"
+        case .korean: return "韩语"
+        }
+    }
+}
+
 /// 全部配置直读直写 UserDefaults（域 = com.openless.cli；裸二进制靠 -sectcreate
 /// 嵌入的 Info.plist 提供同一 bundle id，与 .app 形态共享一份配置）。
 /// 无缓存、无观察者：菜单改完下一次录音即生效。Gemini API key 走 Keychain。
@@ -36,6 +56,11 @@ enum Settings {
     static var locale: String {
         get { d.string(forKey: "locale") ?? "zh-CN" }
         set { d.set(newValue, forKey: "locale") }
+    }
+
+    static var launcherHotkey: LauncherHotkey {
+        get { d.string(forKey: "launcherHotkey").flatMap(LauncherHotkey.init(rawValue:)) ?? .cmdSpace }
+        set { d.set(newValue.rawValue, forKey: "launcherHotkey") }
     }
 
     static var backendKind: BackendKind {

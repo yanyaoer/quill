@@ -40,6 +40,8 @@ actor DictationDaemon {
                 await startSession()
             case .released(let shiftSeen):
                 await finishSession(shiftSeen: shiftSeen)
+            case .cancelled:
+                cancelSession()
             }
         }
     }
@@ -67,6 +69,18 @@ actor DictationDaemon {
             onState(.idle)
             Task { @MainActor in capsule.hide() }   // 启动失败也要收起，别留窗
         }
+    }
+
+    /// ESC 取消：直接丢弃会话，不识别、不翻译、不粘贴。随后松开修饰键产生的 released
+    /// 被 finishSession 的 session 守卫吞掉。session.cancel() 不挂起，同步方法即可。
+    private func cancelSession() {
+        guard let active = session else { return }
+        session = nil
+        active.cancel()
+        print("[dictation] 已取消（ESC）")
+        onState(.idle)
+        let capsule = self.capsule
+        Task { @MainActor in capsule.hide() }
     }
 
     private func finishSession(shiftSeen: Bool) async {

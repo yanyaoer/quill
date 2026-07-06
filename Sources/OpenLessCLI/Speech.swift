@@ -19,6 +19,21 @@ func makeTranscriber(
     return transcriber
 }
 
+/// 菜单切换语言后后台预下载语言资源，避免下一次录音开头卡在首次下载上。
+/// 失败只记日志——录音路径的 makeTranscriber 仍会兜底重试。
+func preinstallSpeechAssets(localeIdentifier: String) {
+    Task.detached {
+        do {
+            _ = try await makeTranscriber(localeIdentifier: localeIdentifier) {
+                SpeechTranscriber(locale: $0, preset: .transcription)
+            }
+            print("[asr] 语言资源就绪：\(localeIdentifier)")
+        } catch {
+            fputs("[asr] 语言资源预下载失败：\(error)\n", stderr)
+        }
+    }
+}
+
 /// 边录边识别：mic tap 回调里 (a) 算实时 RMS 电平 → onLevel，(b) 把 buffer 转成 analyzer
 /// 需要的格式后喂给 `SpeechAnalyzer` 的输入流；results task 每来一个 result 就 accept 进
 /// `TranscriptAccumulator` 并回调 onPartial。stop() 收尾后返回最终文本 + 录音时长。

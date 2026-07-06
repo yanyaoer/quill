@@ -25,5 +25,7 @@
   <string>OpenLess CLI 使用 Apple SpeechAnalyzer 将录音转成文本。</string>
   <key>NSAccessibilityUsageDescription</key>
   <string>OpenLess CLI 需要辅助功能权限来监听全局快捷键并把文本粘贴到当前光标位置。</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>OpenLess 启动器通过 Shortcuts Events 列出并运行快捷指令（shortcuts 命令不可用时的兜底）。</string>
 </dict>
 </plist>
