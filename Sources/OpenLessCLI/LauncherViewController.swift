@@ -446,14 +446,15 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         guard rowCount > 0 else { return }
 
         let next: Int
-        if !candidateNavigationActive {
-            // 第一次按方向键视作离开输入框：↓ 落到第一个候选，↑ 落到最后一个。
-            next = delta > 0 ? 0 : rowCount - 1
-            candidateNavigationActive = true
+        if !candidateNavigationActive, delta < 0 {
+            // 首次按 ↑ 视作离开输入框：跳到最后一个候选。
+            next = rowCount - 1
         } else {
+            // 列表默认已选中第一行，首次 ↓ 直接增量移动（否则要按两次才到第二行）。
             let current = tableView.selectedRow >= 0 ? tableView.selectedRow : (delta > 0 ? -1 : rowCount)
             next = max(0, min(rowCount - 1, current + delta))
         }
+        candidateNavigationActive = true
 
         tableView.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
         tableView.scrollRowToVisible(next)
