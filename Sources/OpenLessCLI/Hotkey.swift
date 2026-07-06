@@ -166,6 +166,9 @@ final class HotkeyMonitor {
 
     let events: AsyncStream<HotkeyEvent>
     private let continuation: AsyncStream<HotkeyEvent>.Continuation
+    /// 听写热键是否按住（主线程访问）。默认右 Cmd 与 ⌘Space 组合冲突：
+    /// 录音持键中再敲 Space 会命中 Carbon 热键，装配层据此短路启动器。
+    var isDictationKeyHeld: Bool { isHeld }
     private var isHeld = false
     private var isShiftHeld = false
     // ESC 的 keyUp 只吞与被吞 keyDown 配对的那一次，避免前台 app 收到孤儿 keyUp/残留幻影按键。

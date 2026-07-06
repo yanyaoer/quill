@@ -19,15 +19,18 @@ enum ActionRunner {
                 return .failure("No readable pass fields for \(entry)")
             }
             return .passFields(passName: entry, fields: fields)
-        case .shell:
-            return await runBlocking { runShellCommand(candidate.value) }
         }
     }
 
-    /// pass 字段选择：值进剪贴板。
-    static func copyToClipboard(_ value: String) {
+    /// pass 字段选择：值进剪贴板。concealed 附加 org.nspasteboard.ConcealedType
+    /// 标记（剪贴板历史管理器 Maccy/Paste/Raycast 等的约定：不记录、不持久化），
+    /// 避免密码/OTP 进剪贴板历史明文留存。
+    static func copyToClipboard(_ value: String, concealed: Bool = false) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
+        if concealed {
+            pasteboard.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        }
         pasteboard.setString(value, forType: .string)
     }
 
@@ -51,18 +54,6 @@ enum ActionRunner {
         }
         do {
             try ProcessRunner.run(chrome, ["--remote-debugging-port=9222", "--variations-override-country=us"], wait: false)
-            return .dismiss
-        } catch {
-            return .failure("Failed: \(error.localizedDescription)")
-        }
-    }
-
-    private static func runShellCommand(_ command: String) -> ActionOutcome {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "\(home)/bin:\(env["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")"
-        do {
-            try ProcessRunner.run("/bin/zsh", ["-lc", command], environment: env, wait: false)
             return .dismiss
         } catch {
             return .failure("Failed: \(error.localizedDescription)")

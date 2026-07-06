@@ -15,6 +15,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     private var snapshot = LauncherService.Snapshot.empty
     private var filteredItems: [Candidate] = []
     private var candidateNavigationActive = false
+    private var refreshTask: Task<Void, Never>?
 
     /// 收窗回调，由 LauncherController 注入。
     var onDismiss: (() -> Void)?
@@ -58,12 +59,17 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         searchField.placeholderString = "Search apps, shortcuts, pass..."
         statusLabel.stringValue = snapshot.candidates.isEmpty ? "Loading candidates..." : ""
         applyFilter("")
-        Task { [weak self] in
+        // 连开快关时旧加载任务先取消，避免其迟到的快照/状态文本覆盖新一轮界面。
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
             guard let self else { return }
-            self.snapshot = await self.service.cachedSnapshot()
+            let snapshot = await self.service.cachedSnapshot()
+            guard !Task.isCancelled else { return }
+            self.snapshot = snapshot
             self.statusLabel.stringValue = ""
             self.applyFilter(self.searchField.stringValue)
             if let fresh = await self.service.refreshIfStale() {
+                guard !Task.isCancelled else { return }
                 self.snapshot = fresh
                 self.statusLabel.stringValue = fresh.candidates.isEmpty ? "No candidates found" : ""
                 self.applyFilter(self.searchField.stringValue)

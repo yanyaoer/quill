@@ -214,7 +214,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.launcher = launcher
         let launcherHotkeys = LauncherHotkeyCenter()
         self.launcherHotkeys = launcherHotkeys
-        launcherHotkeys.onFire = { Task { @MainActor in launcher.toggle() } }
+        launcherHotkeys.onFire = { [weak monitor] in
+            // 录音持键中（默认右 Cmd）敲 Space 也会命中 ⌘Space：录音优先，忽略启动器。
+            guard monitor?.isDictationKeyHeld != true else { return }
+            Task { @MainActor in launcher.toggle() }
+        }
         menu.openLauncher = { launcher.toggle() }
         menu.launcherHotkeyChanged = { launcherHotkeys.reregister() }
 

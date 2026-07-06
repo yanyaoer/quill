@@ -3,11 +3,12 @@ import SQLite3
 
 /// 候选持久索引 + 使用记录（SQLite，WAL）。刷新用 generation 事务：
 /// 增/改/删原子同步，刷新失败时上一代缓存仍可用。路径可注入（单测用临时库）。
-struct Index: Sendable {
+/// 连接策略：每次操作短连接（简单、无跨线程句柄），schema 只在 init 建一次。
+final class Index: Sendable {
     let databasePath: String
 
     /// 默认库：~/Library/Caches/OpenLess/candidates.sqlite
-    init() {
+    convenience init() {
         let cachesURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
         let directory = cachesURL.appendingPathComponent("OpenLess", isDirectory: true)
@@ -17,13 +18,13 @@ struct Index: Sendable {
 
     init(databasePath: String) {
         self.databasePath = databasePath
+        try? withDatabase { try setupSchema($0) }
     }
 
     // MARK: 候选
 
     func loadCandidates() -> [Candidate] {
         (try? withDatabase { db in
-            try setupSchema(db)
             let sql = """
             SELECT kind, title, subtitle, value, source, source_id
             FROM candidates
@@ -43,7 +44,8 @@ struct Index: Sendable {
 
             var items: [Candidate] = []
             while sqlite3_step(statement) == SQLITE_ROW {
-                let kind = CandidateKind(rawValue: columnText(statement, 0)) ?? .shell
+                // 未知 kind（旧版本残留/降级场景）直接跳过，不映射到任何可执行动作。
+                guard let kind = CandidateKind(rawValue: columnText(statement, 0)) else { continue }
                 items.append(Candidate(
                     kind: kind,
                     title: columnText(statement, 1),
@@ -67,8 +69,8 @@ struct Index: Sendable {
     func replaceAll(with candidates: [Candidate], now: Date = Date()) {
         guard !candidates.isEmpty else { return }
         try? withDatabase { db in
-            try setupSchema(db)
-            let generation = (metadataValue(for: "generation").flatMap(Int.init) ?? 0) + 1
+            // generation 用同一连接查询，避免一次操作内嵌套开第二个连接。
+            let generation = (try metadataValue(for: "generation", db: db).flatMap(Int.init) ?? 0) + 1
             let timestamp = Int(now.timeIntervalSince1970)
 
             try exec("BEGIN IMMEDIATE", db)
@@ -124,7 +126,6 @@ struct Index: Sendable {
 
     func recordUse(source: String, sourceID: String, now: Date = Date()) {
         try? withDatabase { db in
-            try setupSchema(db)
             let sql = """
             INSERT INTO usage (source, source_id, count, last_used) VALUES (?, ?, 1, ?)
             ON CONFLICT(source, source_id) DO UPDATE SET
@@ -148,7 +149,6 @@ struct Index: Sendable {
     /// usageKey → frecency 加成，query 时查表。
     func usageBoosts(now: Date = Date()) -> [String: Double] {
         (try? withDatabase { db in
-            try setupSchema(db)
             var statement: OpaquePointer?
             guard sqlite3_prepare_v2(db, "SELECT source, source_id, count, last_used FROM usage", -1, &statement, nil) == SQLITE_OK else {
                 throw SQLiteError.prepare(message: errorMessage(db))
@@ -170,17 +170,20 @@ struct Index: Sendable {
 
     private func metadataValue(for key: String) -> String? {
         try? withDatabase { db in
-            try setupSchema(db)
-            let sql = "SELECT value FROM metadata WHERE key = ? LIMIT 1"
-            var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
-                throw SQLiteError.prepare(message: errorMessage(db))
-            }
-            defer { sqlite3_finalize(statement) }
-            bindText(statement, 1, key)
-            guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
-            return columnText(statement, 0)
+            try metadataValue(for: key, db: db)
         }
+    }
+
+    private func metadataValue(for key: String, db: OpaquePointer?) throws -> String? {
+        let sql = "SELECT value FROM metadata WHERE key = ? LIMIT 1"
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw SQLiteError.prepare(message: errorMessage(db))
+        }
+        defer { sqlite3_finalize(statement) }
+        bindText(statement, 1, key)
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return columnText(statement, 0)
     }
 
     private func setMetadataValue(_ value: String, for key: String, db: OpaquePointer?) throws {

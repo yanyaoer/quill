@@ -7,7 +7,6 @@ public enum CandidateKind: String, Sendable {
     case shortcut
     case pass
     case special
-    case shell
 }
 
 public struct Candidate: Equatable, Sendable {

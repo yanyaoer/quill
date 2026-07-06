@@ -54,15 +54,26 @@ final class StreamingDictationSession: @unchecked Sendable {
     private let startedAt = Date()
 
     private var analyzer: SpeechAnalyzer?
+    private var resultsTask: Task<Void, Error>?
+    private var flusherTask: Task<Void, Never>?
+    // stateLock 保护音频 tap 线程与 actor 线程（start/stop/cancel）之间的共享字段：
+    // handleTap 读 inputContinuation/converter/analyzerFormat/onLevel，stop/cancel 置空
+    // inputContinuation；removeTap 不保证无在途 tap 回调，无锁读写是数据竞争。
+    // fedSeconds 同锁（audio 线程写、flusher 读），驱动周期 finalize(through:)。
+    private let stateLock = NSLock()
     private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
     private var converter: AVAudioConverter?
     private var analyzerFormat: AVAudioFormat?
-    private var resultsTask: Task<Void, Error>?
-    private var flusherTask: Task<Void, Never>?
-    // 已喂入 analyzer 的累计音频秒数（audio 线程写、flusher 读），驱动周期 finalize(through:)。
-    private let fedLock = NSLock()
     private var fedSeconds = 0.0
     private var onLevel: (@Sendable (Float) -> Void)?
+
+    /// 同步 scoped 锁：临界区内无挂起点，async 上下文经此调用（直接 lock/unlock
+    /// 在 async 函数里是 Swift 6 错误）。
+    private func withStateLock<T>(_ body: () -> T) -> T {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return body()
+    }
 
     init(localeIdentifier: String) {
         self.localeIdentifier = localeIdentifier
@@ -84,8 +95,11 @@ final class StreamingDictationSession: @unchecked Sendable {
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
         self.analyzer = analyzer
-        self.analyzerFormat = analyzerFormat
-        self.onLevel = onLevel
+        // tap 安装前无回调，但赋值统一走 stateLock，零成本消除对时序的依赖。
+        withStateLock {
+            self.analyzerFormat = analyzerFormat
+            self.onLevel = onLevel
+        }
 
         // results task：volatile + 已 final 都进 accumulator，每次回调拼好的全量文本。
         let accumulator = self.accumulator
@@ -98,7 +112,7 @@ final class StreamingDictationSession: @unchecked Sendable {
         }
 
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
-        self.inputContinuation = continuation
+        withStateLock { self.inputContinuation = continuation }
 
         let input = engine.inputNode
         let micFormat = input.outputFormat(forBus: 0)
@@ -107,7 +121,8 @@ final class StreamingDictationSession: @unchecked Sendable {
         }
         // mic 原生格式（通常 48k float32）不一定匹配 analyzer 要求，差异时建转换器。
         if let analyzerFormat, analyzerFormat != micFormat {
-            converter = AVAudioConverter(from: micFormat, to: analyzerFormat)
+            let built = AVAudioConverter(from: micFormat, to: analyzerFormat)
+            withStateLock { converter = built }
         }
 
         input.installTap(onBus: 0, bufferSize: 4096, format: micFormat) { [weak self] buffer, _ in
@@ -135,7 +150,7 @@ final class StreamingDictationSession: @unchecked Sendable {
     }
 
     private func currentFedSeconds() -> Double {
-        fedLock.lock(); defer { fedLock.unlock() }
+        stateLock.lock(); defer { stateLock.unlock() }
         return fedSeconds
     }
 
@@ -149,8 +164,12 @@ final class StreamingDictationSession: @unchecked Sendable {
         // 需要 secs 之后的音频才能定稿，会永远挂起；而 finalizeAndFinishThroughEndOfInput 发出
         // end-of-input 信号正好解锁它（analyzer 是 actor，挂起的 finalize 不占执行器）。最后再 drain flusher。
         flusherTask?.cancel()
-        inputContinuation?.finish()
-        inputContinuation = nil
+        let continuation = withStateLock {
+            let current = inputContinuation
+            inputContinuation = nil
+            return current
+        }
+        continuation?.finish()
 
         if let analyzer {
             try await analyzer.finalizeAndFinishThroughEndOfInput()
@@ -168,8 +187,11 @@ final class StreamingDictationSession: @unchecked Sendable {
         engine.stop()
         flusherTask?.cancel()
         flusherTask = nil
-        inputContinuation?.finish()
+        stateLock.lock()
+        let continuation = inputContinuation
         inputContinuation = nil
+        stateLock.unlock()
+        continuation?.finish()
         resultsTask?.cancel()
         if let analyzer {
             Task { await analyzer.cancelAndFinishNow() }
@@ -177,6 +199,14 @@ final class StreamingDictationSession: @unchecked Sendable {
     }
 
     private func handleTap(_ buffer: AVAudioPCMBuffer) {
+        // 锁内取跨线程字段快照，锁外使用（continuation 自身线程安全；converter 仅本线程用）。
+        stateLock.lock()
+        let onLevel = self.onLevel
+        let continuation = self.inputContinuation
+        let converter = self.converter
+        let analyzerFormat = self.analyzerFormat
+        stateLock.unlock()
+
         // (a) 实时电平：在音频线程算 RMS，回调切主队列给 UI 用。
         let level = Self.rmsLevel(buffer)
         if let onLevel {
@@ -184,17 +214,17 @@ final class StreamingDictationSession: @unchecked Sendable {
         }
 
         // (b) 喂给 analyzer：必要时先转格式。
-        guard let inputContinuation else { return }
+        guard let continuation else { return }
         if let converter, let analyzerFormat {
             guard let converted = Self.convert(buffer, with: converter, to: analyzerFormat) else { return }
-            inputContinuation.yield(AnalyzerInput(buffer: converted))
+            continuation.yield(AnalyzerInput(buffer: converted))
         } else {
-            inputContinuation.yield(AnalyzerInput(buffer: buffer))
+            continuation.yield(AnalyzerInput(buffer: buffer))
         }
 
         // (c) 累计已喂入音频时长（重采样不改时长，用原始 buffer 算），供 flusher 周期 finalize。
         let dur = Double(buffer.frameLength) / buffer.format.sampleRate
-        fedLock.lock(); fedSeconds += dur; fedLock.unlock()
+        stateLock.lock(); fedSeconds += dur; stateLock.unlock()
     }
 
     /// RMS → dBFS，把 [-60dB, 0dB] 线性映射到 [0,1]（clamp）。空/静音帧给 0。

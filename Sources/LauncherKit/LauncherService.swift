@@ -17,6 +17,9 @@ public actor LauncherService {
     private let cacheDuration: TimeInterval
     private var cached: [Candidate] = []
     private var loadedFromDisk = false
+    // actor 可重入：refresh 在 await source.fetch() 挂起期间可能被再次触发，
+    // 合并到同一个在途任务，避免重复枚举所有源。
+    private var inflightRefresh: Task<Snapshot, Never>?
 
     public init() {
         self.init(index: Index(), sources: Self.defaultSources(), cacheDuration: 7200)
@@ -49,6 +52,17 @@ public actor LauncherService {
     }
 
     public func forceRefresh() async -> Snapshot {
+        if let inflightRefresh {
+            return await inflightRefresh.value
+        }
+        let task = Task { await performRefresh() }
+        inflightRefresh = task
+        let snapshot = await task.value
+        inflightRefresh = nil
+        return snapshot
+    }
+
+    private func performRefresh() async -> Snapshot {
         var records: [Candidate] = []
         for source in sources {
             records.append(contentsOf: await source.fetch())
@@ -67,7 +81,7 @@ public actor LauncherService {
     }
 
     public nonisolated func performPassField(_ field: PassField) -> ActionOutcome {
-        ActionRunner.copyToClipboard(field.value)
+        ActionRunner.copyToClipboard(field.value, concealed: true)
         return .dismiss
     }
 
