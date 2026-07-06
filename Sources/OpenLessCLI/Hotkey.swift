@@ -92,11 +92,19 @@ enum LauncherHotkey: String, CaseIterable, Sendable {
 
 /// Carbon 系统级热键注册（Alfred/Raycast 同款机制）。回调在主 run loop 触发。
 /// 不依赖辅助功能权限，与 event tap 生命周期无关。
+/// 管两个热键：启动器（可配组合，id 1）与剪贴板历史（固定 ⇧⌘V，id 2），按 EventHotKeyID 分发。
 final class LauncherHotkeyCenter {
-    /// 热键命中回调（主线程调用；注入方负责 hop 到 @MainActor）。
+    /// 启动器热键命中回调（主线程调用；注入方负责 hop 到 @MainActor）。
     var onFire: (() -> Void)?
+    /// 剪贴板历史热键（⇧⌘V）命中回调。
+    var onClipboardFire: (() -> Void)?
     private var hotKeyRef: EventHotKeyRef?
+    private var clipboardHotKeyRef: EventHotKeyRef?
     private var handlerRef: EventHandlerRef?
+
+    private static let signature = OSType(0x4F50_4C53)  // "OPLS"
+    private static let launcherID: UInt32 = 1
+    private static let clipboardID: UInt32 = 2
 
     init() {
         var eventType = EventTypeSpec(
@@ -104,37 +112,61 @@ final class LauncherHotkeyCenter {
             eventKind: UInt32(kEventHotKeyPressed)
         )
         let userInfo = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, userInfo in
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, userInfo in
             guard let userInfo else { return noErr }
+            var hotKeyID = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject),
+                              EventParamType(typeEventHotKeyID), nil,
+                              MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
             let center = Unmanaged<LauncherHotkeyCenter>.fromOpaque(userInfo).takeUnretainedValue()
-            center.onFire?()
+            switch hotKeyID.id {
+            case LauncherHotkeyCenter.clipboardID:
+                center.onClipboardFire?()
+            default:
+                center.onFire?()
+            }
             return noErr
         }, 1, &eventType, userInfo, &handlerRef)
         register()
     }
 
-    /// 菜单切换热键后调用：按 Settings 现值重注册。
+    /// 菜单切换启动器热键 / 启停剪贴板历史后调用：按 Settings 现值重注册。
     func reregister() {
         if let hotKeyRef {
             UnregisterEventHotKey(hotKeyRef)
             self.hotKeyRef = nil
         }
+        if let clipboardHotKeyRef {
+            UnregisterEventHotKey(clipboardHotKeyRef)
+            self.clipboardHotKeyRef = nil
+        }
         register()
     }
 
     private func register() {
-        guard let spec = Settings.launcherHotkey.carbonSpec else { return }
+        if let spec = Settings.launcherHotkey.carbonSpec {
+            hotKeyRef = registerHotKey(spec.keyCode, spec.modifiers,
+                                       id: Self.launcherID, label: Settings.launcherHotkey.menuTitle)
+        }
+        // ⇧⌘V 是全局热键，会盖过各 app 内的「粘贴并匹配样式」；菜单停用剪贴板历史即归还。
+        if Settings.clipboardHistoryEnabled {
+            clipboardHotKeyRef = registerHotKey(UInt32(kVK_ANSI_V), UInt32(cmdKey | shiftKey),
+                                                id: Self.clipboardID, label: "⇧⌘V")
+        }
+    }
+
+    private func registerHotKey(_ keyCode: UInt32, _ modifiers: UInt32, id: UInt32, label: String) -> EventHotKeyRef? {
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(
-            spec.keyCode, spec.modifiers,
-            EventHotKeyID(signature: OSType(0x4F50_4C53) /* "OPLS" */, id: 1),
+            keyCode, modifiers,
+            EventHotKeyID(signature: Self.signature, id: id),
             GetApplicationEventTarget(), 0, &ref
         )
-        if status == noErr {
-            hotKeyRef = ref
-        } else {
-            fputs("[launcher] 热键注册失败（\(Settings.launcherHotkey.menuTitle)，OSStatus \(status)）：组合可能已被其他应用占用\n", stderr)
+        guard status == noErr else {
+            fputs("[launcher] 热键注册失败（\(label)，OSStatus \(status)）：组合可能已被其他应用占用\n", stderr)
+            return nil
         }
+        return ref
     }
 }
 

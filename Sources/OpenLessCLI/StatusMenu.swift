@@ -21,10 +21,15 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private let backendMenu = NSMenu()
     private let launcherHotkeyMenu = NSMenu()
     private let loginItem = NSMenuItem(title: "登录时启动", action: #selector(toggleLoginItem), keyEquivalent: "")
+    private let clipboardToggleItem = NSMenuItem(title: "启用剪贴板历史（⇧⌘V）", action: #selector(toggleClipboardHistory), keyEquivalent: "")
     /// 「打开启动器」菜单项动作，由 App 装配时注入（LauncherController.toggle）。
     var openLauncher: (() -> Void)?
+    /// 「打开剪贴板历史」菜单项动作（LauncherController.toggle(.clipboard)）。
+    var openClipboardHistory: (() -> Void)?
     /// 启动器热键变更通知（LauncherHotkeyCenter.reregister——Carbon 注册须显式刷新）。
     var launcherHotkeyChanged: (() -> Void)?
+    /// 剪贴板历史启停通知（ClipboardHistory.syncEnabled + 热键重注册）。
+    var clipboardHistoryChanged: (() -> Void)?
 
     override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -89,6 +94,13 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(launcherHotkeyItem)
         menu.addItem(.separator())
 
+        let clipboardOpenItem = NSMenuItem(title: "打开剪贴板历史", action: #selector(openClipboardHistoryAction), keyEquivalent: "")
+        clipboardOpenItem.target = self
+        menu.addItem(clipboardOpenItem)
+        clipboardToggleItem.target = self
+        menu.addItem(clipboardToggleItem)
+        menu.addItem(.separator())
+
         loginItem.target = self
         menu.addItem(loginItem)
         menu.addItem(.separator())
@@ -138,6 +150,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         for item in launcherHotkeyMenu.items {
             item.state = (item.representedObject as? String == currentLauncherHotkey) ? .on : .off
         }
+        clipboardToggleItem.state = Settings.clipboardHistoryEnabled ? .on : .off
         if isAppBundle {
             loginItem.isEnabled = true
             switch SMAppService.mainApp.status {
@@ -169,6 +182,15 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 
     @objc private func openLauncherAction() {
         openLauncher?()
+    }
+
+    @objc private func openClipboardHistoryAction() {
+        openClipboardHistory?()
+    }
+
+    @objc private func toggleClipboardHistory() {
+        Settings.clipboardHistoryEnabled.toggle()
+        clipboardHistoryChanged?()
     }
 
     @objc private func pickLauncherHotkey(_ sender: NSMenuItem) {

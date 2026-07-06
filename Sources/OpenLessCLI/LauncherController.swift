@@ -2,17 +2,19 @@ import AppKit
 import LauncherKit
 
 /// 持有 launcher 面板与 LauncherService，提供 toggle/show/hide。
-/// Carbon 热键（Hotkey.swift）与菜单项都走 toggle()。不变量清单见 LauncherPanel.swift。
+/// Carbon 热键（Hotkey.swift）与菜单项都走 toggle(_:)：启动器与剪贴板历史
+/// 共用同一面板，只是 prepareForShow 的模式不同。不变量清单见 LauncherPanel.swift。
 @MainActor
 final class LauncherController: NSObject, NSWindowDelegate {
     private let panel: LauncherPanel
     private let controller: LauncherViewController
+    private var mode: LauncherMode = .main
     private var suppressHideOnResignKey = false
     /// 唤起前的前台 app：仅激活降级路径需要还前台。
     private var previousApp: NSRunningApplication?
 
-    override init() {
-        controller = LauncherViewController(service: LauncherService())
+    init(clipboard: ClipboardHistory?) {
+        controller = LauncherViewController(service: LauncherService(), clipboard: clipboard)
         panel = LauncherPanel(
             contentRect: NSRect(x: 0, y: 0, width: 720, height: 460),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -38,17 +40,25 @@ final class LauncherController: NSObject, NSWindowDelegate {
         }
     }
 
-    func toggle() {
+    func toggle(_ mode: LauncherMode = .main) {
         if panel.isVisible {
-            hide()
+            if self.mode == mode {
+                hide()
+            } else {
+                // 面板已开时按另一热键：原地切模式，不走收窗/还前台再重开的抖动。
+                self.mode = mode
+                controller.prepareForShow(mode: mode)
+                controller.focusSearchField()
+            }
         } else {
-            show()
+            show(mode: mode)
         }
     }
 
-    func show() {
+    func show(mode: LauncherMode = .main) {
+        self.mode = mode
         previousApp = NSWorkspace.shared.frontmostApplication
-        controller.prepareForShow()
+        controller.prepareForShow(mode: mode)
         panel.center()
         // Carbon 热键（真实用户按键）触发时，系统授予用户意图豁免：
         // nonactivating panel 直接 makeKey 接管键盘，不激活 app、零打扰。

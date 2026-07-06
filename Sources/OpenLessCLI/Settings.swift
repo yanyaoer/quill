@@ -94,6 +94,24 @@ enum Settings {
         set { d.set(newValue, forKey: "postExecCommand") }
     }
 
+    // MARK: 剪贴板历史
+
+    /// 停用即注销 ⇧⌘V 全局热键（把「粘贴并匹配样式」还给各 app）并停止捕获；已存历史保留。
+    static var clipboardHistoryEnabled: Bool {
+        get { d.object(forKey: "clipboardHistory") as? Bool ?? true }
+        set { d.set(newValue, forKey: "clipboardHistory") }
+    }
+
+    /// 历史条数上限，超出按 last_copied_at 修剪（defaults write 可调，无菜单项）。
+    static var clipboardMaxItems: Int {
+        max(1, d.object(forKey: "clipboardMaxItems") as? Int ?? 500)
+    }
+
+    /// 非文本（图片/文件）保留天数：blob 是库体积大头，默认 7 天后清除；文本不受限。
+    static var clipboardNonTextTTLDays: Double {
+        max(0, d.object(forKey: "clipboardNonTextTTLDays") as? Double ?? 7)
+    }
+
     /// 把散键组装成 backend；配置不完整时降级为 .none 并留日志（+Shift 粘原文，不算失败）。
     static func resolvedBackend() -> PostExecBackend {
         switch backendKind {

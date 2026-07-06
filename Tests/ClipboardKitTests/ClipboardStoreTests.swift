@@ -1,0 +1,97 @@
+import XCTest
+@testable import ClipboardKit
+
+final class ClipboardStoreTests: XCTestCase {
+    private var store: ClipboardStore!
+
+    override func setUp() {
+        super.setUp()
+        let path = NSTemporaryDirectory() + "clipboardkit-test-\(UUID().uuidString).sqlite"
+        store = ClipboardStore(databasePath: path)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(atPath: store.databasePath)
+        try? FileManager.default.removeItem(atPath: store.databasePath + "-wal")
+        try? FileManager.default.removeItem(atPath: store.databasePath + "-shm")
+        super.tearDown()
+    }
+
+    func testSaveTextAndReadBack() {
+        store.save(kind: .text, text: "hello world", blob: nil, preview: "hello world")
+        let items = store.recentSummaries(limit: 10)
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].kind, .text)
+        XCTAssertEqual(items[0].preview, "hello world")
+        XCTAssertEqual(items[0].copyCount, 1)
+        let payload = store.payload(id: items[0].id)
+        XCTAssertEqual(payload?.text, "hello world")
+        XCTAssertNil(payload?.blob)
+    }
+
+    func testDuplicateCopyBumpsInsteadOfInserting() {
+        store.save(kind: .text, text: "dup", blob: nil, preview: "dup", now: Date(timeIntervalSince1970: 1000))
+        store.save(kind: .text, text: "other", blob: nil, preview: "other", now: Date(timeIntervalSince1970: 2000))
+        store.save(kind: .text, text: "dup", blob: nil, preview: "dup", now: Date(timeIntervalSince1970: 3000))
+        let items = store.recentSummaries(limit: 10)
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items[0].preview, "dup")   // 重复复制浮顶
+        XCTAssertEqual(items[0].copyCount, 2)
+        XCTAssertEqual(items[1].preview, "other")
+    }
+
+    func testSameBytesDifferentKindAreDistinct() {
+        store.save(kind: .text, text: "/tmp/a", blob: nil, preview: "/tmp/a")
+        store.save(kind: .file, text: "/tmp/a", blob: nil, preview: "a")
+        XCTAssertEqual(store.recentSummaries(limit: 10).count, 2)
+    }
+
+    func testTrimKeepsMostRecentMaxItems() {
+        for i in 0..<10 {
+            store.save(kind: .text, text: "item-\(i)", blob: nil, preview: "item-\(i)",
+                       now: Date(timeIntervalSince1970: Double(i)))
+        }
+        store.trim(maxItems: 4, nonTextTTL: 365 * 86400, now: Date(timeIntervalSince1970: 100))
+        let items = store.recentSummaries(limit: 100)
+        XCTAssertEqual(items.map(\.preview), ["item-9", "item-8", "item-7", "item-6"])
+    }
+
+    func testNonTextExpiresAfterTTLWhileTextStays() {
+        let old = Date(timeIntervalSince1970: 0)
+        store.save(kind: .image, text: nil, blob: Data([1, 2, 3]), preview: "图片 1×1", now: old)
+        store.save(kind: .file, text: "/tmp/a", blob: nil, preview: "a", now: old)
+        store.save(kind: .text, text: "keep", blob: nil, preview: "keep", now: old)
+        store.trim(maxItems: 100, nonTextTTL: 7 * 86400, now: Date(timeIntervalSince1970: 8 * 86400))
+        XCTAssertEqual(store.recentSummaries(limit: 100).map(\.preview), ["keep"])
+    }
+
+    func testFreshNonTextSurvivesTrim() {
+        let now = Date(timeIntervalSince1970: 1000)
+        store.save(kind: .image, text: nil, blob: Data([9]), preview: "图片", now: now)
+        store.trim(maxItems: 100, nonTextTTL: 7 * 86400, now: now)
+        XCTAssertEqual(store.recentSummaries(limit: 10).count, 1)
+    }
+
+    func testImagePayloadRoundTrip() {
+        let blob = Data((0..<256).map { UInt8($0 % 256) })
+        store.save(kind: .image, text: nil, blob: blob, preview: "图片 16×16")
+        guard let item = store.recentSummaries(limit: 1).first else { return XCTFail("缺少条目") }
+        let payload = store.payload(id: item.id)
+        XCTAssertEqual(payload?.kind, .image)
+        XCTAssertEqual(payload?.blob, blob)
+        XCTAssertNil(payload?.text)
+    }
+
+    func testPayloadForMissingIDReturnsNil() {
+        XCTAssertNil(store.payload(id: 12345))
+    }
+
+    func testTextWithEmbeddedNulRoundTripsAndDoesNotCollide() {
+        store.save(kind: .text, text: "abc\0def", blob: nil, preview: "abc")
+        guard let item = store.recentSummaries(limit: 1).first else { return XCTFail("缺少条目") }
+        XCTAssertEqual(store.payload(id: item.id)?.text, "abc\0def")
+        // 截断到首个 \0 后同前缀的另一条不得被吞并
+        store.save(kind: .text, text: "abc\0xyz", blob: nil, preview: "abc")
+        XCTAssertEqual(store.recentSummaries(limit: 10).count, 2)
+    }
+}

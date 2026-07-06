@@ -1,21 +1,37 @@
 import AppKit
+import ClipboardKit
 import LauncherKit
+
+/// 面板的两种形态：启动器（⌘Space）与剪贴板历史（⇧⌘V），共用窗口/搜索框/列表与键盘路由。
+enum LauncherMode {
+    case main
+    case clipboard
+}
 
 /// 搜索框 + 候选列表 + 键盘路由。数据/匹配/执行全部委托 LauncherKit：
 /// 键入过滤走 Matcher.rank（纯函数，主线程同步）；执行走 service.perform（async），
 /// 按 ActionOutcome 驱动界面（收窗 / 进入 pass 字段选择 / 显示错误）。
+/// 剪贴板模式数据来自 ClipboardHistory：预览文本内存过滤（保持新→旧序，不走 frecency
+/// 排序——剪贴板要的是时序），Enter 收窗后写回剪贴板并粘贴。
 final class LauncherViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     private enum UIState {
         case main
         case passFields(passName: String, fields: [PassField])
+        case clipboard
     }
 
     private let service: LauncherService
+    private let clipboard: ClipboardHistory?
     private var uiState: UIState = .main
     private var snapshot = LauncherService.Snapshot.empty
     private var filteredItems: [Candidate] = []
+    private var allClipboardItems: [ClipboardItemSummary] = []
+    private var clipboardRows: [ClipboardItemSummary] = []
     private var candidateNavigationActive = false
     private var refreshTask: Task<Void, Never>?
+    /// 每次 prepareForShow 递增；execute 的异步结果凭它丢弃过期 UI 回写
+    /// （如 pass 解密期间用户已切到剪贴板模式或重开面板）。
+    private var showGeneration = 0
 
     /// 收窗回调，由 LauncherController 注入。
     var onDismiss: (() -> Void)?
@@ -28,8 +44,9 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     private let scrollView = NSScrollView(frame: .zero)
     private let statusLabel = NSTextField(labelWithString: "")
 
-    init(service: LauncherService) {
+    init(service: LauncherService, clipboard: ClipboardHistory?) {
         self.service = service
+        self.clipboard = clipboard
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -51,16 +68,31 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
 
     // MARK: 数据
 
-    /// 每次 show 前重置到主列表并加载候选：缓存立即可用，过期时后台刷新。
+    /// 每次 show 前重置到目标模式并加载数据：主列表候选缓存立即可用、过期时后台刷新；
+    /// 剪贴板模式同步读最近条目（本地 SQLite，小查询）。
     /// actor 顺序性保证快照不串号（旧实现的手写 loadGeneration 已删）。
-    func prepareForShow() {
-        uiState = .main
+    func prepareForShow(mode: LauncherMode = .main) {
+        // 连开快关/切模式时旧加载任务先取消，避免其迟到的快照/状态文本覆盖新一轮界面。
+        refreshTask?.cancel()
+        showGeneration += 1
         searchField.stringValue = ""
+
+        switch mode {
+        case .clipboard:
+            uiState = .clipboard
+            searchField.placeholderString = "Search clipboard history..."
+            allClipboardItems = clipboard?.summaries() ?? []
+            statusLabel.stringValue = allClipboardItems.isEmpty ? "剪贴板历史为空" : ""
+            applyFilter("")
+            return
+        case .main:
+            break
+        }
+
+        uiState = .main
         searchField.placeholderString = "Search apps, shortcuts, pass..."
         statusLabel.stringValue = snapshot.candidates.isEmpty ? "Loading candidates..." : ""
         applyFilter("")
-        // 连开快关时旧加载任务先取消，避免其迟到的快照/状态文本覆盖新一轮界面。
-        refreshTask?.cancel()
         refreshTask = Task { [weak self] in
             guard let self else { return }
             let snapshot = await self.service.cachedSnapshot()
@@ -95,30 +127,47 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
                 Candidate(kind: .pass, title: $0.title, subtitle: passName, value: $0.title, source: "pass-field", sourceID: $0.title)
             }
             filteredItems = Matcher.rank(items, query: query)
+        case .clipboard:
+            let trimmed = query.trimmingCharacters(in: .whitespaces)
+            clipboardRows = trimmed.isEmpty
+                ? allClipboardItems
+                : allClipboardItems.filter { $0.preview.localizedCaseInsensitiveContains(trimmed) }
         }
         tableView.reloadData()
         selectFirstRow()
+    }
+
+    /// 当前模式下的列表行数（clipboard 模式不复用 filteredItems，避免把历史塞进 Candidate 模型）。
+    private var rowCount: Int {
+        if case .clipboard = uiState { return clipboardRows.count }
+        return filteredItems.count
     }
 
     // MARK: 执行
 
     @objc private func activateSelected() {
         let row = tableView.selectedRow
-        guard row >= 0, row < filteredItems.count else { return }
-        let item = filteredItems[row]
+        guard row >= 0, row < rowCount else { return }
 
         switch uiState {
         case .main:
-            execute(item)
+            execute(filteredItems[row])
         case .passFields(_, let fields):
+            let item = filteredItems[row]
             guard let field = fields.first(where: { $0.title == item.title }) else { return }
             _ = service.performPassField(field)
             onDismiss?()
+        case .clipboard:
+            let id = clipboardRows[row].id
+            // 先收窗（豁免路径下前台 app 一直持有焦点；降级路径 hide() 归还前台），再粘贴。
+            onDismiss?()
+            Task { [clipboard] in await clipboard?.paste(id: id) }
         }
     }
 
     private func execute(_ candidate: Candidate) {
         let suppress = candidate.kind == .pass
+        let generation = showGeneration
         if suppress {
             setSuppressHideOnResignKey?(true)
             statusLabel.stringValue = "Reading pass entry…"
@@ -128,6 +177,9 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
             await self.service.recordUse(candidate)
             let outcome = await self.service.perform(candidate)
             if suppress { self.setSuppressHideOnResignKey?(false) }
+            // 执行期间界面已被重开/切模式（如 gpg 解密时按了 ⇧⌘V）：丢弃过期结果，
+            // 不再回写 uiState/状态文本，也不替用户收窗。
+            guard self.showGeneration == generation else { return }
             self.handle(outcome)
         }
     }
@@ -291,16 +343,16 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     }
 
     private func moveSelection(delta: Int) {
-        guard !filteredItems.isEmpty else { return }
+        guard rowCount > 0 else { return }
 
         let next: Int
         if !candidateNavigationActive {
             // 第一次按方向键视作离开输入框：↓ 落到第一个候选，↑ 落到最后一个。
-            next = delta > 0 ? 0 : filteredItems.count - 1
+            next = delta > 0 ? 0 : rowCount - 1
             candidateNavigationActive = true
         } else {
-            let current = tableView.selectedRow >= 0 ? tableView.selectedRow : (delta > 0 ? -1 : filteredItems.count)
-            next = max(0, min(filteredItems.count - 1, current + delta))
+            let current = tableView.selectedRow >= 0 ? tableView.selectedRow : (delta > 0 ? -1 : rowCount)
+            next = max(0, min(rowCount - 1, current + delta))
         }
 
         tableView.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
@@ -308,7 +360,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     }
 
     private func selectFirstRow() {
-        guard !filteredItems.isEmpty else {
+        guard rowCount > 0 else {
             tableView.deselectAll(nil)
             return
         }
@@ -319,7 +371,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     // MARK: 列表
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        filteredItems.count
+        rowCount
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -327,18 +379,26 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard row < filteredItems.count else { return nil }
+        guard row < rowCount else { return nil }
+        if case .clipboard = uiState {
+            let item = clipboardRows[row]
+            return makeCell(title: item.preview, subtitle: Self.clipboardSubtitle(item))
+        }
         let item = filteredItems[row]
+        return makeCell(title: item.title, subtitle: item.subtitle)
+    }
+
+    private func makeCell(title titleText: String, subtitle subtitleText: String) -> NSView {
         let cell = NSTableCellView()
         cell.wantsLayer = true
 
-        let title = NSTextField(labelWithString: item.title)
+        let title = NSTextField(labelWithString: titleText)
         title.translatesAutoresizingMaskIntoConstraints = false
         title.font = NSFont.systemFont(ofSize: 17, weight: .medium)
         title.textColor = NSColor(calibratedWhite: 0.96, alpha: 1)
         title.lineBreakMode = .byTruncatingTail
 
-        let subtitle = NSTextField(labelWithString: item.subtitle)
+        let subtitle = NSTextField(labelWithString: subtitleText)
         subtitle.translatesAutoresizingMaskIntoConstraints = false
         subtitle.font = NSFont.systemFont(ofSize: 12, weight: .regular)
         subtitle.textColor = NSColor(calibratedWhite: 0.68, alpha: 1)
@@ -356,5 +416,25 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
             subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 3)
         ])
         return cell
+    }
+
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter
+    }()
+
+    private static func clipboardSubtitle(_ item: ClipboardItemSummary) -> String {
+        let kindLabel: String
+        switch item.kind {
+        case .text: kindLabel = "文本"
+        case .image: kindLabel = "图片"
+        case .file: kindLabel = "文件"
+        }
+        var parts = [relativeFormatter.localizedString(for: item.lastCopiedAt, relativeTo: Date()), kindLabel]
+        if item.copyCount > 1 {
+            parts.append("×\(item.copyCount)")
+        }
+        return parts.joined(separator: " · ")
     }
 }

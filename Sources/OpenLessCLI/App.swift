@@ -46,6 +46,9 @@ enum CLIError: Error, CustomStringConvertible {
       defaults write com.openless.cli geminiThinking -int 0  # 0=minimal, -1=dynamic, N=token 预算
       defaults write com.openless.cli geminiPrompt '... $1 ...'
       defaults write com.openless.cli postExecCommand '... $1 ...'
+      defaults write com.openless.cli clipboardHistory -bool false  # 停用剪贴板历史（⇧⌘V）
+      defaults write com.openless.cli clipboardMaxItems -int 500    # 历史条数上限
+      defaults write com.openless.cli clipboardNonTextTTLDays -int 7  # 图片/文件保留天数
       Gemini API key 存 Keychain：菜单栏 → 设置 Gemini API Key…
 
     权限：
@@ -160,6 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var monitor: HotkeyMonitor?
     private var launcher: LauncherController?
     private var launcherHotkeys: LauncherHotkeyCenter?
+    private var clipboard: ClipboardHistory?
 
     init(options: CLIOptions) {
         self.options = options
@@ -209,8 +213,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let monitor = HotkeyMonitor()
         self.monitor = monitor
 
+        // 剪贴板历史：0.5s 轮询捕获进 SQLite，⇧⌘V 面板与启动器共用（LauncherMode.clipboard）。
+        let clipboard = ClipboardHistory()
+        self.clipboard = clipboard
+
         // 启动器：Carbon 系统级热键（默认 ⌘Space，需未被 Spotlight/输入法占用）与菜单项都走 toggle。
-        let launcher = LauncherController()
+        let launcher = LauncherController(clipboard: clipboard)
         self.launcher = launcher
         let launcherHotkeys = LauncherHotkeyCenter()
         self.launcherHotkeys = launcherHotkeys
@@ -219,8 +227,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard monitor?.isDictationKeyHeld != true else { return }
             Task { @MainActor in launcher.toggle() }
         }
+        launcherHotkeys.onClipboardFire = { [weak monitor] in
+            // ⇧⌘V 含 Cmd：右 Cmd 听写持键中命中同样短路（与 ⌘Space 同理）。
+            guard monitor?.isDictationKeyHeld != true else { return }
+            Task { @MainActor in launcher.toggle(.clipboard) }
+        }
         menu.openLauncher = { launcher.toggle() }
+        menu.openClipboardHistory = { launcher.toggle(.clipboard) }
         menu.launcherHotkeyChanged = { launcherHotkeys.reregister() }
+        menu.clipboardHistoryChanged = {
+            clipboard.syncEnabled()
+            launcherHotkeys.reregister()
+        }
 
         let daemon = DictationDaemon(
             capsule: capsule,
@@ -250,7 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try monitor.start()
                     tapRunning = true
                     menu.setState(.idle)
-                    print("OpenLess 已就绪。长按 \(Settings.hotkey.rawValue) 录音（\(options.localeOverride ?? Settings.locale)），+Shift 走 \(Settings.backendKind.menuTitle)，启动器热键 \(Settings.launcherHotkey.menuTitle)。")
+                    print("OpenLess 已就绪。长按 \(Settings.hotkey.rawValue) 录音（\(options.localeOverride ?? Settings.locale)），+Shift 走 \(Settings.backendKind.menuTitle)，启动器热键 \(Settings.launcherHotkey.menuTitle)，剪贴板历史 \(Settings.clipboardHistoryEnabled ? "⇧⌘V" : "已停用")。")
                 } catch {
                     menu.setState(.blocked("缺辅助功能权限 — 系统设置 → 辅助功能"))
                 }
