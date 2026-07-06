@@ -87,7 +87,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
             allClipboardItems = clipboard?.summaries() ?? []
             statusLabel.stringValue = allClipboardItems.isEmpty
                 ? "剪贴板历史为空"
-                : "回车粘贴 · ⌘1-9 直选 · ⌥P 置顶 · ⌥⌫ 删除 · ⌥⌘⌫ 清空"
+                : "点击/回车粘贴 · ⌘1-9 直选 · ⌥P 置顶 · ⌥⌫ 删除 · ⌥⌘⌫ 清空"
             applyFilter("")
             return
         case .main:
@@ -244,6 +244,9 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         tableView.dataSource = self
         tableView.delegate = self
         tableView.target = self
+        // 单击（action）与双击（doubleAction）并存：AppKit 单击即发 action，不等双击判定。
+        // 剪贴板模式单击即粘贴（Maccy 点击条目同款）；启动器模式仍需双击执行。
+        tableView.action = #selector(tableClicked)
         tableView.doubleAction = #selector(activateSelected)
         tableView.backgroundColor = .clear
         tableView.selectionHighlightStyle = .regular
@@ -402,6 +405,14 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         clipboard.clearUnpinned()
         reloadClipboard()
         statusLabel.stringValue = clipboardRows.isEmpty ? "已清空" : "已清空未置顶历史"
+    }
+
+    /// 表格单击：剪贴板模式下选中即自动粘贴；启动器模式单击只选中（双击才执行）。
+    @objc private func tableClicked() {
+        guard case .clipboard = uiState else { return }
+        let row = tableView.clickedRow
+        guard row >= 0 else { return }
+        pasteRow(row)
     }
 
     private func pasteRow(_ index: Int) {
