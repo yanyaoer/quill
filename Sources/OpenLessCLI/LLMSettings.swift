@@ -43,9 +43,16 @@ final class LLMSettingsWindowController: NSObject {
         statusLabel.stringValue = "测试中…"
         testTask?.cancel()
         testTask = Task { [weak self] in
+            // $VAR 解析可能触发一次登录 shell 查询（数百 ms），放后台线程别卡 UI。
+            let resolvedKey = await Task.detached { Settings.resolveAPIKey(key) }.value
+            if key.hasPrefix("$"), resolvedKey.isEmpty {
+                self?.statusLabel.stringValue = "✗ 环境变量 \(key.dropFirst()) 不可见或为空（.app 只见 launchd 环境 + 登录 shell）"
+                self?.testButton.isEnabled = true
+                return
+            }
             let started = Date()
             do {
-                try await LLMRefiner.ping(baseURL: base, apiKey: key, model: model)
+                try await LLMRefiner.ping(baseURL: base, apiKey: resolvedKey, model: model)
                 guard !Task.isCancelled else { return }
                 self?.statusLabel.stringValue = String(format: "✓ 连接成功（%.0fms）", Date().timeIntervalSince(started) * 1000)
             } catch {
@@ -75,7 +82,7 @@ final class LLMSettingsWindowController: NSObject {
         window.isReleasedWhenClosed = false
 
         baseURLField.placeholderString = "https://api.openai.com/v1"
-        apiKeyField.placeholderString = "留空表示无需鉴权（本地服务）；保存空值即删除"
+        apiKeyField.placeholderString = "sk-… 或 $OPENAI_API_KEY（引用环境变量）；留空 = 无鉴权/删除"
         modelField.placeholderString = "gpt-4o-mini"
 
         let grid = NSGridView(views: [

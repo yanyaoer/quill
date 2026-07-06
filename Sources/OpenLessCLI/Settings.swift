@@ -123,7 +123,24 @@ enum Settings {
             fputs("[settings] llmRefine 已启用但 Base URL/Model 为空（菜单栏 → LLM Refinement → 设置…），跳过纠错\n", stderr)
             return nil
         }
-        return (base, KeychainStore.readLLMKey() ?? "", model)
+        return (base, resolveAPIKey(KeychainStore.readLLMKey() ?? ""), model)
+    }
+
+    /// API key 间接引用：值以 $ 开头（如 $OPENAI_API_KEY）时按环境变量名解析，
+    /// Keychain 里只存引用、真实 key 留在 shell 环境里，可随处轮换。
+    /// 解析顺序：进程环境（终端调试直接可见）→ 登录 shell 查询（.app/登录项只有
+    /// launchd 环境，shell rc 的 export 不在其中）并缓存。两处都没有则返回空并留日志。
+    static func resolveAPIKey(_ raw: String) -> String {
+        guard raw.hasPrefix("$"), raw.count > 1 else { return raw }
+        let name = String(raw.dropFirst())
+        if let value = ProcessInfo.processInfo.environment[name], !value.isEmpty {
+            return value
+        }
+        let value = EnvKeyCache.shared.value(for: name) ?? ""
+        if value.isEmpty {
+            fputs("[settings] API key 引用 \(raw) 解析为空（进程环境与登录 shell 均无此变量）\n", stderr)
+        }
+        return value
     }
 
     // MARK: 剪贴板历史
@@ -157,7 +174,8 @@ enum Settings {
             }
             return .command(cmd)
         case .gemini:
-            guard let key = KeychainStore.readGeminiKey(), !key.isEmpty else {
+            let key = resolveAPIKey(KeychainStore.readGeminiKey() ?? "")
+            guard !key.isEmpty else {
                 fputs("[settings] backend=gemini 但 Keychain 中没有 API key（菜单栏 → 设置 Gemini API Key…），+Shift 将直接粘贴原文\n", stderr)
                 return .none
             }
@@ -165,6 +183,57 @@ enum Settings {
         case .appleTranslate:
             return .appleTranslate(target: translateTarget)
         }
+    }
+}
+
+// MARK: - 环境变量查询缓存
+
+/// 登录 shell 环境变量查询（Settings.resolveAPIKey 的兜底），结果按变量名缓存——
+/// GUI 进程的环境在生命周期内不变，查一次即可；改了 shell 环境需重启应用生效。
+private final class EnvKeyCache: @unchecked Sendable {
+    static let shared = EnvKeyCache()
+    private var cache: [String: String] = [:]
+    private let lock = NSLock()
+
+    func value(for name: String) -> String? {
+        lock.lock()
+        if let hit = cache[name] {
+            lock.unlock()
+            return hit
+        }
+        lock.unlock()
+        // 变量名白名单校验（字母/数字/下划线）：拼进 shell 命令，杜绝注入面。
+        guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else { return nil }
+        let value = queryLoginShell(name)
+        lock.lock()
+        cache[name] = value
+        lock.unlock()
+        return value
+    }
+
+    private func queryLoginShell(_ name: String) -> String {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-l", "-c", "printf %s \"$\(name)\""]
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return ""
+        }
+        // rc 文件卡死不能拖垮听写链路：3s 放弃并终止。
+        let deadline = Date().addingTimeInterval(3)
+        while process.isRunning && Date() < deadline {
+            usleep(50_000)
+        }
+        if process.isRunning {
+            process.terminate()
+            return ""
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        return String(data: data, encoding: .utf8) ?? ""
     }
 }
 

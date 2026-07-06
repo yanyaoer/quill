@@ -23,7 +23,7 @@
 | 任意 shell 命令 | 取决于命令 | 取决于命令 | 取决于命令 |
 | 不处理 | — | — | — |
 
-**LLM 识别纠错（可选，OpenAI 兼容 API）**：识别完成后把转录文本交给 LLM 做**保守纠错**——只修明显的语音识别错误（中文谐音错字、英文术语被音译成中文如「配森」→「Python」、「杰森」→「JSON」），绝不润色/改写/删减，输入无误则原样返回；中英混杂场景收益最大。菜单栏 → LLM Refinement：启用开关 + 设置窗口（API Base URL / API Key / Model，附 Test 连通性测试；key 存 Keychain，留空兼容 ollama 等本地免鉴权服务）。启用后松开触发键，胶囊浮窗显示 `Refining…`，LLM 返回后再注入最终文本；失败/超时自动回退原始识别结果。纠错发生在 +Shift backend 之前，翻译吃到的是纠错后的文本。
+**LLM 识别纠错（可选，OpenAI 兼容 API）**：识别完成后把转录文本交给 LLM 做**保守纠错**——只修明显的语音识别错误（中文谐音错字、英文术语被音译成中文如「配森」→「Python」、「杰森」→「JSON」），绝不润色/改写/删减，输入无误则原样返回；中英混杂场景收益最大。菜单栏 → LLM Refinement：启用开关 + 设置窗口（API Base URL / API Key / Model，附 Test 连通性测试；key 存 Keychain，留空兼容 ollama 等本地免鉴权服务）。API Key 填 `$VAR_NAME`（如 `$OPENAI_API_KEY`）表示引用环境变量：Keychain 只存引用，真实 key 从进程环境读取，读不到时退回登录 shell（`zsh -l`）查询一次并缓存——`.app` 形态只有 launchd 环境，shell rc 里 `export` 的变量靠这条兜底生效（Gemini key 同样支持 `$VAR` 引用）。启用后松开触发键，胶囊浮窗显示 `Refining…`，LLM 返回后再注入最终文本；失败/超时自动回退原始识别结果。纠错发生在 +Shift backend 之前，翻译吃到的是纠错后的文本。
 
 **内置启动器（⌘Space 唤起，迁移自 WayLauncher）**：Alfred 式浮动搜索窗，索引 App / 快捷指令 / pass 密码库（含 TOTP），详见下文「启动器」。
 
