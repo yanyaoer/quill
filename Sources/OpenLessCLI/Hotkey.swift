@@ -218,12 +218,17 @@ final class HotkeyMonitor {
                 let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
                 // 已吞按下的后续自动重复一并吞（否则松开修饰键后空格连发漏进前台/搜索框）。
                 if launcherDownSwallowed && isRepeat { return false }
-                guard !isHeld,                            // 录音持键中（如右 Cmd）按 Space 不是热键
-                      let required = Settings.launcherHotkey.requiredFlags,
+                guard let required = Settings.launcherHotkey.requiredFlags,
                       event.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]) == required,
                       !isRepeat
                 else { return true }
+                // 听写热键本身就是修饰键（默认右 Cmd）：按住它凑出 ⌘Space 时，按下瞬间
+                // 已误开了录音（isHeld），此处先撤销该会话（不粘贴）再呼出启动器。
+                if isHeld {
+                    continuation.yield(.cancelled)
+                }
                 launcherDownSwallowed = true
+                print("[launcher] 热键命中（\(Settings.launcherHotkey.menuTitle)），打开启动器")
                 onLauncher?()
                 return false
             default:

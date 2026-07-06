@@ -212,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try monitor.start()
                     tapRunning = true
                     menu.setState(.idle)
-                    print("OpenLess 已就绪。长按 \(Settings.hotkey.rawValue) 录音（\(options.localeOverride ?? Settings.locale)），+Shift 走 \(Settings.backendKind.menuTitle)。")
+                    print("OpenLess 已就绪。长按 \(Settings.hotkey.rawValue) 录音（\(options.localeOverride ?? Settings.locale)），+Shift 走 \(Settings.backendKind.menuTitle)，启动器热键 \(Settings.launcherHotkey.menuTitle)。")
                 } catch {
                     menu.setState(.blocked("缺辅助功能权限 — 系统设置 → 辅助功能"))
                 }
