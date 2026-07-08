@@ -1,4 +1,5 @@
 import Foundation
+import BatteryKit
 import Security
 
 // MARK: - Settings
@@ -159,6 +160,32 @@ enum Settings {
     /// 非文本（图片/文件）保留天数：blob 是库体积大头，默认 7 天后清除；文本不受限。
     static var clipboardNonTextTTLDays: Double {
         max(0, d.object(forKey: "clipboardNonTextTTLDays") as? Double ?? 7)
+    }
+
+    // MARK: 充电管理
+
+    static var batteryChargeMode: ChargeManagementMode {
+        get { d.string(forKey: "batteryChargeMode").flatMap(ChargeManagementMode.init(rawValue:)) ?? .off }
+        set { d.set(newValue.rawValue, forKey: "batteryChargeMode") }
+    }
+
+    static var batteryChargeLowerLimit: Int {
+        get { d.object(forKey: "batteryChargeLowerLimit") as? Int ?? 70 }
+        set { d.set(newValue, forKey: "batteryChargeLowerLimit") }
+    }
+
+    static var batteryChargeUpperLimit: Int {
+        get { d.object(forKey: "batteryChargeUpperLimit") as? Int ?? 80 }
+        set { d.set(newValue, forKey: "batteryChargeUpperLimit") }
+    }
+
+    static var batteryChargeCustomRange: ChargeRange? {
+        try? ChargeRange(lower: batteryChargeLowerLimit, upper: batteryChargeUpperLimit)
+    }
+
+    static func batteryChargeSelection(mode: ChargeManagementMode? = nil) throws -> ChargeManagementSelection {
+        let selectedMode = mode ?? batteryChargeMode
+        return try ChargeManagementSelection(mode: selectedMode, customRange: batteryChargeCustomRange)
     }
 
     /// 把散键组装成 backend；配置不完整时降级为 .none 并留日志（+Shift 粘原文，不算失败）。

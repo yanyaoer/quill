@@ -1,4 +1,5 @@
 import AppKit
+import BatteryKit
 import ApplicationServices
 import Foundation
 import LauncherKit
@@ -9,6 +10,8 @@ struct CLIOptions {
     var onceAudioPath: String?
     var localeOverride: String?
     var dumpCandidates = false
+    var batterySetCharging: Bool?
+    var batteryStatus = false
 }
 
 enum CLIError: Error, CustomStringConvertible {
@@ -49,6 +52,9 @@ enum CLIError: Error, CustomStringConvertible {
       defaults write com.yanyao.quill clipboardHistory -bool false  # 停用剪贴板历史（⇧⌘V）
       defaults write com.yanyao.quill clipboardMaxItems -int 500    # 历史条数上限
       defaults write com.yanyao.quill clipboardNonTextTTLDays -int 7  # 图片/文件保留天数
+      defaults write com.yanyao.quill batteryChargeMode range70To80  # off|hold80|range70To80|custom
+      defaults write com.yanyao.quill batteryChargeLowerLimit -int 70
+      defaults write com.yanyao.quill batteryChargeUpperLimit -int 80
       defaults write com.yanyao.quill llmRefine -bool true          # LLM 识别纠错（OpenAI 兼容）
       defaults write com.yanyao.quill llmBaseURL https://api.openai.com/v1
       defaults write com.yanyao.quill llmModel gpt-4o-mini
@@ -77,6 +83,16 @@ func parseArguments(_ args: [String]) throws -> CLIOptions {
             options.onceAudioPath = args[i]
         case "--dump-candidates":
             options.dumpCandidates = true
+        case "--battery-set-charging":
+            i += 1
+            guard i < args.count else { throw CLIError.invalidArgument("--battery-set-charging 需要 on 或 off") }
+            switch args[i] {
+            case "on": options.batterySetCharging = true
+            case "off": options.batterySetCharging = false
+            default: throw CLIError.invalidArgument("--battery-set-charging 只接受 on 或 off")
+            }
+        case "--battery-status":
+            options.batteryStatus = true
         default:
             throw CLIError.invalidArgument("未知参数：\(args[i])")
         }
@@ -106,6 +122,29 @@ struct QuillApp {
         } catch {
             fputs("\(error)\n", stderr)
             Foundation.exit(2)
+        }
+
+        // 内部入口：由菜单栏通过 osascript 以管理员权限重入，直接写 AppleSMC 后退出。
+        if let enabled = options.batterySetCharging {
+            do {
+                try SMCBatteryDriver().setCharging(enabled: enabled)
+                return
+            } catch {
+                fputs("写入 SMC 失败：\(error)\n", stderr)
+                Foundation.exit(1)
+            }
+        }
+
+        // 内部/诊断入口：只读 AppleSMC，不改变充电状态。
+        if options.batteryStatus {
+            do {
+                let snapshot = try SMCBatteryDriver().snapshot()
+                print("batteryPercent=\(snapshot.percent) chargingEnabled=\(snapshot.isChargingEnabled)")
+                return
+            } catch {
+                fputs("读取 SMC 失败：\(error)\n", stderr)
+                Foundation.exit(1)
+            }
         }
 
         // --dump-candidates：打印启动器候选索引后退出，不需要 NSApplication。

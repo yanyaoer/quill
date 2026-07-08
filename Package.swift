@@ -12,9 +12,11 @@ let package = Package(
         .target(name: "LauncherKit"),
         // 剪贴板历史存储（SQLite）：纯 Foundation，可单测；轮询/粘贴等 AppKit 装配在 CLI 层。
         .target(name: "ClipboardKit"),
+        // 充电管理策略与 AppleSMC 读写：依赖 IOKit；AppKit 菜单装配在 Quill 层。
+        .target(name: "BatteryKit"),
         .executableTarget(
             name: "Quill",
-            dependencies: ["LauncherKit", "ClipboardKit"],
+            dependencies: ["LauncherKit", "ClipboardKit", "BatteryKit"],
             linkerSettings: [
                 // 让命令行二进制也带隐私权限说明；macOS TCC 在请求麦克风/语音识别时会读取它。
                 .unsafeFlags([
@@ -27,5 +29,6 @@ let package = Package(
         ),
         .testTarget(name: "LauncherKitTests", dependencies: ["LauncherKit"]),
         .testTarget(name: "ClipboardKitTests", dependencies: ["ClipboardKit"]),
+        .testTarget(name: "BatteryKitTests", dependencies: ["BatteryKit"]),
     ]
 )

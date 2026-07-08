@@ -74,7 +74,7 @@ CODESIGN_ID="Quill Dev" ./scripts/build-app.sh
 
 ## 配置
 
-常用配置在菜单栏直接切换：**触发键**（6 种修饰键）、**识别语言**（英语 / 简体中文 / 繁体中文 / 日语 / 韩语，默认简体中文，切换后后台预下载语言资源）、**+Shift 处理** backend、**Gemini API Key**（存 Keychain）、**登录时启动**。
+常用配置在菜单栏直接切换：**触发键**（6 种修饰键）、**识别语言**（英语 / 简体中文 / 繁体中文 / 日语 / 韩语，默认简体中文，切换后后台预下载语言资源）、**+Shift 处理** backend、**Gemini API Key**（存 Keychain）、**充电管理**、**登录时启动**。
 
 自由文本配置走 `defaults write`（改完即生效，无需重启）：
 
@@ -88,9 +88,27 @@ defaults write com.yanyao.quill postExecCommand "agy -p 'polish: \$1'"  # $1 务
 defaults write com.yanyao.quill llmRefine -bool true   # LLM 识别纠错（等同菜单栏开关）
 defaults write com.yanyao.quill llmBaseURL https://api.openai.com/v1
 defaults write com.yanyao.quill llmModel gpt-4o-mini
+defaults write com.yanyao.quill batteryChargeMode range70To80  # off|hold80|range70To80|custom
+defaults write com.yanyao.quill batteryChargeLowerLimit -int 70
+defaults write com.yanyao.quill batteryChargeUpperLimit -int 80
 ```
 
 支持的触发键：`right-command`（默认）/ `left-command` / `right-option` / `left-option` / `right-control` / `left-control`。
+
+## 充电管理
+
+菜单栏「充电管理」内置 AppleSMC 读写，不依赖 `batt`、`battery`、AlDente 或其他外部组件。Quill 运行时每 60 秒检查一次电量：低于下限时恢复充电，达到上限时停止充电；写入 SMC 时会通过系统管理员权限弹窗重入自身的 `quill --battery-set-charging on|off` 内部入口。
+
+| 选项 | 行为 |
+|------|------|
+| 停用 | 停止 Quill 的轮询，并恢复正常充电 |
+| 维持电量在 80% | 低于 80% 允许充电，达到 80% 停止充电 |
+| 维持在 70–80% | 低于 70% 允许充电，达到 80% 停止充电 |
+| 自定义范围… | 输入整数百分比，要求 `10 <= 下限 < 上限 <= 100` |
+
+实现使用 AppleSMC key：优先 Tahoe/macOS 26 的 `CHTE`，否则回退旧固件的 `CH0B`/`CH0C`；电量读取使用 `BUIC`。如果当前 MacBook 固件不暴露这些 key，或用户取消管理员权限弹窗，菜单会显示错误。
+
+请避免同时开启 AlDente、Apple 原生充电限制、`batt`、`battery` 等多个充电控制器，防止它们互相覆盖 SMC 状态。Quill 必须保持运行才能维持区间控制；可在菜单栏开启「登录时启动」。
 
 ## 启动器
 
