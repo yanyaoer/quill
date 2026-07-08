@@ -14,6 +14,7 @@ struct CLIOptions {
     var batterySetAdapter: Bool?
     var batteryMaintainSelection: ChargeManagementSelection?
     var batteryStatus = false
+    var batterySetChargingAndAdapter: (charging: Bool, adapter: Bool)?
 }
 
 enum CLIError: Error, CustomStringConvertible {
@@ -101,6 +102,21 @@ func parseArguments(_ args: [String]) throws -> CLIOptions {
             case "off": options.batterySetAdapter = false
             default: throw CLIError.invalidArgument("--battery-set-adapter 只接受 on 或 off")
             }
+        case "--battery-set-charging-and-adapter":
+            i += 2
+            guard i < args.count else { throw CLIError.invalidArgument("--battery-set-charging-and-adapter 需要 charging(on/off) 和 adapter(on/off)") }
+            let c, a: Bool
+            switch args[i - 1] {
+            case "on": c = true
+            case "off": c = false
+            default: throw CLIError.invalidArgument("--battery-set-charging-and-adapter charging 只接受 on 或 off")
+            }
+            switch args[i] {
+            case "on": a = true
+            case "off": a = false
+            default: throw CLIError.invalidArgument("--battery-set-charging-and-adapter adapter 只接受 on 或 off")
+            }
+            options.batterySetChargingAndAdapter = (c, a)
         case "--battery-maintain":
             i += 1
             guard i < args.count else { throw CLIError.invalidArgument("--battery-maintain 需要一个模式") }
@@ -168,6 +184,24 @@ struct QuillApp {
         if let enabled = options.batterySetAdapter {
             do {
                 try SMCBatteryDriver().setAdapter(enabled: enabled)
+                return
+            } catch {
+                fputs("写入 SMC 失败：\(error)\n", stderr)
+                Foundation.exit(1)
+            }
+        }
+
+        // 内部入口：由菜单栏通过 osascript 以管理员权限重入，直接同时写 AppleSMC 充电开关和电源输入开关后退出。
+        if let states = options.batterySetChargingAndAdapter {
+            do {
+                let driver = SMCBatteryDriver()
+                if states.adapter {
+                    try driver.setAdapter(enabled: true)
+                    try driver.setCharging(enabled: states.charging)
+                } else {
+                    try driver.setCharging(enabled: states.charging)
+                    try driver.setAdapter(enabled: false)
+                }
                 return
             } catch {
                 fputs("写入 SMC 失败：\(error)\n", stderr)
@@ -286,6 +320,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             await bootstrap()
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        // 尽力而为恢复充电与电源输入，避免异常退出后一直卡在放电状态。
+        // 不提权（此时弹 osascript 会卡主线程且体验糟糕），能写 SMC 就写。
+        let driver = SMCBatteryDriver()
+        try? driver.setCharging(enabled: true)
+        try? driver.setAdapter(enabled: true)
     }
 
     @MainActor

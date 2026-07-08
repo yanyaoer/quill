@@ -135,18 +135,33 @@ final class StreamingDictationSession: @unchecked Sendable {
             withStateLock { converter = built }
         }
         try Task.checkCancellation()
-
-        input.installTap(onBus: 0, bufferSize: 4096, format: micFormat) { [weak self] buffer, _ in
-            self?.handleTap(buffer)
+        let closed = withLifecycleLock { () -> Bool in
+            if inputClosed { return true }
+            input.installTap(onBus: 0, bufferSize: 4096, format: micFormat) { [weak self] buffer, _ in
+                self?.handleTap(buffer)
+            }
+            inputTapInstalled = true
+            return false
         }
-        withLifecycleLock { inputTapInstalled = true }
+        if closed {
+            throw CancellationError()
+        }
         engine.prepare()
 
         // 自治模式：start 立即返回，analyzer 在自己的 task 里持续消费 stream。
         try await analyzer.start(inputSequence: stream)
         try Task.checkCancellation()
+
+        let closedBeforeEngine = withLifecycleLock { inputClosed }
+        if closedBeforeEngine {
+            throw CancellationError()
+        }
         try engine.start()
 
+        if withLifecycleLock({ inputClosed }) {
+            engine.stop()
+            throw CancellationError()
+        }
         // 关键：仅 start(inputSequence:) 自治消费时，analyzer 不会主动增量推理——volatile 要到
         // finalizeAndFinishThroughEndOfInput() 才整批涌出（实测：录音全程 0 partial）。用一个独立
         // flusher 每 0.6s 调 finalize(through: 已喂时长) 推动增量处理，volatile 就会边说边实时吐。

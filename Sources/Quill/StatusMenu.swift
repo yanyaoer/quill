@@ -26,6 +26,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private let batteryController = BatteryChargeController()
     private var batteryTask: Task<Void, Never>?
     private var batteryTimer: Timer?
+    private var lastPrivilegeFailTime: Date?
+    private let privilegePromptCooldown: TimeInterval = 600
     private let loginItem = NSMenuItem(title: "登录时启动", action: #selector(toggleLoginItem), keyEquivalent: "")
     private let clipboardToggleItem = NSMenuItem(title: "启用剪贴板历史（⇧⌘V）", action: #selector(toggleClipboardHistory), keyEquivalent: "")
     private let llmToggleItem = NSMenuItem(title: "启用（识别后保守纠错）", action: #selector(toggleLLMRefine), keyEquivalent: "")
@@ -311,6 +313,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     }
 
     private func syncBatteryChargeManagement(showErrors: Bool, restoreWhenOff: Bool) {
+        if showErrors { lastPrivilegeFailTime = nil }
         batteryTimer?.invalidate()
         batteryTimer = nil
         guard let selection = try? Settings.batteryChargeSelection() else {
@@ -334,6 +337,9 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     }
 
     private func tickBatteryChargeManagement() {
+        if let lastFail = lastPrivilegeFailTime, Date().timeIntervalSince(lastFail) < privilegePromptCooldown {
+            return
+        }
         guard let selection = try? Settings.batteryChargeSelection() else {
             updateBatteryMenuState()
             return
@@ -358,6 +364,9 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
                 batteryStatusItem.title = "当前：\(output)"
             } catch {
                 guard !Task.isCancelled else { return }
+                if let chargeError = error as? BatteryChargeError, case .privilegedCommandFailed = chargeError {
+                    lastPrivilegeFailTime = Date()
+                }
                 if showErrors {
                     showBatteryError(error)
                 } else {

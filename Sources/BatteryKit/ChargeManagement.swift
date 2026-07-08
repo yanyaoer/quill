@@ -136,10 +136,19 @@ public enum ChargePolicy {
             return .setCharging(enabled: true)
         }
 
-        if snapshot.percent >= target.upper {
+        if snapshot.percent > target.upper {
             if snapshot.canControlAdapter {
                 if !snapshot.isChargingEnabled, snapshot.isAdapterEnabled == false { return .noChange }
                 return .setChargingAndAdapter(chargingEnabled: false, adapterEnabled: false)
+            }
+            guard snapshot.isChargingEnabled else { return .noChange }
+            return .setCharging(enabled: false)
+        }
+
+        if snapshot.percent == target.upper {
+            if snapshot.canControlAdapter {
+                if !snapshot.isChargingEnabled, snapshot.isAdapterEnabled != false { return .noChange }
+                return .setChargingAndAdapter(chargingEnabled: false, adapterEnabled: true)
             }
             guard snapshot.isChargingEnabled else { return .noChange }
             return .setCharging(enabled: false)
@@ -267,13 +276,21 @@ public struct BatteryChargeController: Sendable {
     }
 
     private func setChargingAndAdapter(chargingEnabled: Bool, adapterEnabled: Bool) async throws {
-        if adapterEnabled {
-            try await setAdapter(enabled: true)
-            try await setCharging(enabled: chargingEnabled)
-        } else {
-            try await setCharging(enabled: chargingEnabled)
-            try await setAdapter(enabled: false)
+        do {
+            if adapterEnabled {
+                try driver.setAdapter(enabled: true)
+                try driver.setCharging(enabled: chargingEnabled)
+            } else {
+                try driver.setCharging(enabled: chargingEnabled)
+                try driver.setAdapter(enabled: false)
+            }
+        } catch let error as BatteryChargeError where allowPrivilegedHelper && error.canRetryWithPrivileges {
+            try await runPrivilegedSetChargingAndAdapter(chargingEnabled: chargingEnabled, adapterEnabled: adapterEnabled)
         }
+    }
+
+    private func runPrivilegedSetChargingAndAdapter(chargingEnabled: Bool, adapterEnabled: Bool) async throws {
+        _ = try await runPrivileged(arguments: ["--battery-set-charging-and-adapter", chargingEnabled ? "on" : "off", adapterEnabled ? "on" : "off"])
     }
 
     private func runPrivilegedSetCharging(enabled: Bool) async throws {

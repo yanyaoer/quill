@@ -95,6 +95,18 @@ final class ChargePolicyTests: XCTestCase {
                 .noChange
             ),
             (
+                BatterySnapshot(percent: 80, isChargingEnabled: true, isAdapterEnabled: true),
+                .setChargingAndAdapter(chargingEnabled: false, adapterEnabled: true)
+            ),
+            (
+                BatterySnapshot(percent: 80, isChargingEnabled: false, isAdapterEnabled: false),
+                .setChargingAndAdapter(chargingEnabled: false, adapterEnabled: true)
+            ),
+            (
+                BatterySnapshot(percent: 80, isChargingEnabled: false, isAdapterEnabled: true),
+                .noChange
+            ),
+            (
                 BatterySnapshot(percent: 79, isChargingEnabled: false, isAdapterEnabled: false),
                 .setChargingAndAdapter(chargingEnabled: true, adapterEnabled: true)
             ),
@@ -129,6 +141,18 @@ final class ChargePolicyTests: XCTestCase {
                 .noChange
             ),
             (
+                BatterySnapshot(percent: 80, isChargingEnabled: true, isAdapterEnabled: true),
+                .setChargingAndAdapter(chargingEnabled: false, adapterEnabled: true)
+            ),
+            (
+                BatterySnapshot(percent: 80, isChargingEnabled: false, isAdapterEnabled: false),
+                .setChargingAndAdapter(chargingEnabled: false, adapterEnabled: true)
+            ),
+            (
+                BatterySnapshot(percent: 80, isChargingEnabled: false, isAdapterEnabled: true),
+                .noChange
+            ),
+            (
                 BatterySnapshot(percent: 79, isChargingEnabled: false, isAdapterEnabled: false),
                 .setAdapter(enabled: true)
             ),
@@ -160,10 +184,19 @@ final class ChargePolicyTests: XCTestCase {
                 BatterySnapshot(percent: 86, isChargingEnabled: true, isAdapterEnabled: true),
                 .setChargingAndAdapter(chargingEnabled: false, adapterEnabled: false)
             ),
+            (
+                BatterySnapshot(percent: 85, isChargingEnabled: true, isAdapterEnabled: true),
+                .setChargingAndAdapter(chargingEnabled: false, adapterEnabled: true)
+            ),
+            (
+                BatterySnapshot(percent: 85, isChargingEnabled: false, isAdapterEnabled: false),
+                .setChargingAndAdapter(chargingEnabled: false, adapterEnabled: true)
+            ),
         ]
 
         for testCase in cases {
             XCTAssertEqual(ChargePolicy.action(for: selection, snapshot: testCase.snapshot), testCase.action)
         }
     }
+
 }
