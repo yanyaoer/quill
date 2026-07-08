@@ -61,6 +61,9 @@ final class StreamingDictationSession: @unchecked Sendable {
     // inputContinuation；removeTap 不保证无在途 tap 回调，无锁读写是数据竞争。
     // fedSeconds 同锁（audio 线程写、flusher 读），驱动周期 finalize(through:)。
     private let stateLock = NSLock()
+    private let lifecycleLock = NSLock()
+    private var inputClosed = false
+    private var inputTapInstalled = false
     private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
     private var converter: AVAudioConverter?
     private var analyzerFormat: AVAudioFormat?
@@ -72,6 +75,12 @@ final class StreamingDictationSession: @unchecked Sendable {
     private func withStateLock<T>(_ body: () -> T) -> T {
         stateLock.lock()
         defer { stateLock.unlock() }
+        return body()
+    }
+
+    private func withLifecycleLock<T>(_ body: () -> T) -> T {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
         return body()
     }
 
@@ -91,6 +100,7 @@ final class StreamingDictationSession: @unchecked Sendable {
                 attributeOptions: []
             )
         }
+        try Task.checkCancellation()
 
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
@@ -124,14 +134,17 @@ final class StreamingDictationSession: @unchecked Sendable {
             let built = AVAudioConverter(from: micFormat, to: analyzerFormat)
             withStateLock { converter = built }
         }
+        try Task.checkCancellation()
 
         input.installTap(onBus: 0, bufferSize: 4096, format: micFormat) { [weak self] buffer, _ in
             self?.handleTap(buffer)
         }
+        withLifecycleLock { inputTapInstalled = true }
         engine.prepare()
 
         // 自治模式：start 立即返回，analyzer 在自己的 task 里持续消费 stream。
         try await analyzer.start(inputSequence: stream)
+        try Task.checkCancellation()
         try engine.start()
 
         // 关键：仅 start(inputSequence:) 自治消费时，analyzer 不会主动增量推理——volatile 要到
@@ -154,22 +167,36 @@ final class StreamingDictationSession: @unchecked Sendable {
         return fedSeconds
     }
 
-    func stop() async throws -> (text: String, duration: TimeInterval) {
-        engine.inputNode.removeTap(onBus: 0)
+    private func closeInput() {
+        let shouldRemoveTap = withLifecycleLock { () -> Bool? in
+            guard !inputClosed else { return nil }
+            inputClosed = true
+            let installed = inputTapInstalled
+            inputTapInstalled = false
+            return installed
+        }
+        guard let shouldRemoveTap else { return }
+
+        if shouldRemoveTap {
+            engine.inputNode.removeTap(onBus: 0)
+        }
         engine.stop()
+        flusherTask?.cancel()
+        stateLock.lock()
+        let continuation = inputContinuation
+        inputContinuation = nil
+        stateLock.unlock()
+        continuation?.finish()
+    }
+
+    func stop() async throws -> (text: String, duration: TimeInterval) {
         let duration = Date().timeIntervalSince(startedAt)
 
         // 关键顺序：先 cancel flusher + finish 输入流，然后**立刻** finalizeAndFinishThroughEndOfInput。
         // 不能在此之前 await flusher：stop 时 tap 已移除、无更多音频，flusher 在途的 finalize(through:)
         // 需要 secs 之后的音频才能定稿，会永远挂起；而 finalizeAndFinishThroughEndOfInput 发出
         // end-of-input 信号正好解锁它（analyzer 是 actor，挂起的 finalize 不占执行器）。最后再 drain flusher。
-        flusherTask?.cancel()
-        let continuation = withStateLock {
-            let current = inputContinuation
-            inputContinuation = nil
-            return current
-        }
-        continuation?.finish()
+        closeInput()
 
         if let analyzer {
             try await analyzer.finalizeAndFinishThroughEndOfInput()
@@ -183,15 +210,7 @@ final class StreamingDictationSession: @unchecked Sendable {
     }
 
     func cancel() {
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        flusherTask?.cancel()
-        flusherTask = nil
-        stateLock.lock()
-        let continuation = inputContinuation
-        inputContinuation = nil
-        stateLock.unlock()
-        continuation?.finish()
+        closeInput()
         resultsTask?.cancel()
         if let analyzer {
             Task { await analyzer.cancelAndFinishNow() }

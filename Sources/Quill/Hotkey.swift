@@ -1,5 +1,6 @@
 import ApplicationServices
 import Carbon.HIToolbox
+import QuillCore
 import Foundation
 
 // MARK: - Hotkey
@@ -202,13 +203,14 @@ final class HotkeyMonitor {
     /// 从轮询的最差 500ms 压到 ~150ms。注入方负责 hop 到 @MainActor。
     /// 键码是位置码（ANSI 布局的 C/X），Dvorak 等布局命不中也无妨——轮询兜底。
     var onCopyKeystroke: (() -> Void)?
+    /// 胶囊仍在处理但主修饰键已松开时，ESC 也应能取消当前听写链路。
+    var onCancelKeystroke: (() -> Void)?
     /// 听写热键是否按住（主线程访问）。默认右 Cmd 与 ⌘Space 组合冲突：
     /// 录音持键中再敲 Space 会命中 Carbon 热键，装配层据此短路启动器。
     var isDictationKeyHeld: Bool { isHeld }
+    private var cancellationGate = DictationCancellationGate()
     private var isHeld = false
     private var isShiftHeld = false
-    // ESC 的 keyUp 只吞与被吞 keyDown 配对的那一次，避免前台 app 收到孤儿 keyUp/残留幻影按键。
-    private var escDownSwallowed = false
     // 记录本次 session 中是否出现过 Shift（不依赖按键顺序）
     private var sessionShiftSeen = false
     private var eventTap: CFMachPort?
@@ -257,7 +259,7 @@ final class HotkeyMonitor {
             isHeld = false
             continuation.yield(.released(shiftSeen: sessionShiftSeen))
         }
-        escDownSwallowed = false   // tap 拆除后 keyUp 收不到了，别把配对标记带进下次 start
+        cancellationGate.reset()   // tap 拆除后 keyUp 收不到了，别把配对标记带进下次 start
         if let runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
         }
@@ -269,7 +271,11 @@ final class HotkeyMonitor {
         eventTap = nil
     }
 
-    /// 返回值：true = 事件放行，false = 吞掉（仅录音期间的 ESC）。
+    func setCancelArmed(_ armed: Bool) {
+        cancellationGate.setState(armed ? .processing : .idle)
+    }
+
+    /// 返回值：true = 事件放行，false = 吞掉（录音或处理阶段的 ESC）。
     private func handle(type: CGEventType, event: CGEvent) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: true) }
@@ -279,23 +285,28 @@ final class HotkeyMonitor {
         if type == .keyDown || type == .keyUp {
             switch CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode)) {
             case 53:
-                // ESC 取消录音。录音期间修饰键必然按住，不按 flags 过滤（否则功能失效）；
-                // 副作用是录音瞬间 Cmd+Opt+Esc 不可用，录音短暂且用户主动，可接受。
+                // ESC 取消录音或仍显示胶囊的处理阶段。录音期间修饰键必然按住；
+                // 松开后的 processing 阶段由 daemon 显式 arm，避免平时吞掉前台 app 的 ESC。
                 // 另：secure input（密码框）不派发 keyDown 给 tap，ESC 取消在其中失效，无害。
                 if type == .keyDown {
-                    guard isHeld else { return true }        // 非录音期间 ESC 原样放行
-                    // 自动重复只吞不投递、也不置配对标记：录音前就按住的 ESC 首次 keyDown
-                    // 已放行给前台，若 autorepeat 置位会连 keyUp 一起吞掉，前台残留幻影按键。
-                    if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-                        continuation.yield(.cancelled)
-                        escDownSwallowed = true
+                    let isAutorepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+                    switch cancellationGate.handleEscape(.keyDown(isAutorepeat: isAutorepeat), isDictationKeyHeld: isHeld) {
+                    case .passThrough:
+                        return true
+                    case .swallow(let dispatchCancel):
+                        if dispatchCancel {
+                            continuation.yield(.cancelled)
+                            onCancelKeystroke?()
+                        }
+                        return false
                     }
+                }
+                switch cancellationGate.handleEscape(.keyUp, isDictationKeyHeld: isHeld) {
+                case .passThrough:
+                    return true
+                case .swallow:
                     return false
                 }
-                // 录音开始前就按住的 ESC，其 keyUp 照常放行。
-                guard escDownSwallowed else { return true }
-                escDownSwallowed = false
-                return false
             case 7, 8:
                 // X / C：⌘X/⌘C 会写剪贴板，提示历史立即检查（事件原样放行；
                 // 自动重复不重复提示，changeCount 守卫让多余检查零成本）。

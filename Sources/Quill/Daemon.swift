@@ -14,6 +14,8 @@ actor DictationDaemon {
     private let localeOverride: String?
     private let onState: @Sendable (DaemonState) -> Void
     private var session: StreamingDictationSession?
+    private var startingSession: StreamingDictationSession?
+    private var processingSession: StreamingDictationSession?
 
     init(
         capsule: CapsuleController,
@@ -41,29 +43,42 @@ actor DictationDaemon {
             case .released(let shiftSeen):
                 await finishSession(shiftSeen: shiftSeen)
             case .cancelled:
-                cancelSession()
+                cancelCurrent()
             }
         }
     }
 
     private func startSession() async {
-        guard session == nil else { return }
-        onState(.recording)
+        guard startingSession == nil, session == nil, processingSession == nil else { return }
         let capsule = self.capsule
-        // 起 session 即显示胶囊；onLevel/onPartial 回调可能在非主线程，hop 到主线程驱动 UI。
-        Task { @MainActor in capsule.show() }
+        // session.start 可能要等系统语音资源/音频栈；只有真实开始录音后才显示胶囊，
+        // 避免启动阶段卡住时留下一个 ESC 也取消不了的假录音浮窗。
         let onLevel: @Sendable (Float) -> Void = { level in
             Task { @MainActor in capsule.updateLevel(level) }
         }
         let onPartial: @Sendable (String) -> Void = { text in
             Task { @MainActor in capsule.updateText(text) }
         }
+        let session = StreamingDictationSession(localeIdentifier: locale)
+        startingSession = session
         do {
-            let session = StreamingDictationSession(localeIdentifier: locale)
-            try await session.start(onLevel: onLevel, onPartial: onPartial)
+            try await withTimeout(seconds: 8, "录音启动超时") {
+                try await session.start(onLevel: onLevel, onPartial: onPartial)
+            }
+            guard startingSession === session else {
+                session.cancel()
+                return
+            }
+            startingSession = nil
             self.session = session
+            onState(.recording)
+            Task { @MainActor in capsule.show() }
             print("[dictation] 开始录音（松开 \(Settings.hotkey.rawValue) 结束）")
         } catch {
+            if startingSession === session {
+                startingSession = nil
+            }
+            session.cancel()
             fputs("[dictation] 录音启动失败：\(error)\n", stderr)
             self.session = nil
             onState(.idle)
@@ -71,13 +86,31 @@ actor DictationDaemon {
         }
     }
 
-    /// ESC 取消：直接丢弃会话，不识别、不翻译、不粘贴。随后松开修饰键产生的 released
-    /// 被 finishSession 的 session 守卫吞掉。session.cancel() 不挂起，同步方法即可。
-    private func cancelSession() {
-        guard let active = session else { return }
-        session = nil
+    /// ESC 取消：录音中直接丢弃会话；松开后仍在 ASR/纠错/backend/paste 的处理阶段，
+    /// 也立即收起胶囊并阻止后续粘贴。session.cancel() 会打断 SpeechAnalyzer。
+    func cancelCurrent() {
+        if let active = startingSession {
+            startingSession = nil
+            active.cancel()
+            print("[dictation] 已取消录音启动（ESC）")
+            onState(.idle)
+            let capsule = self.capsule
+            Task { @MainActor in capsule.hide() }
+            return
+        }
+        if let active = session {
+            session = nil
+            active.cancel()
+            print("[dictation] 已取消录音（ESC）")
+            onState(.idle)
+            let capsule = self.capsule
+            Task { @MainActor in capsule.hide() }
+            return
+        }
+        guard let active = processingSession else { return }
+        processingSession = nil
         active.cancel()
-        print("[dictation] 已取消（ESC）")
+        print("[dictation] 已取消处理（ESC）")
         onState(.idle)
         let capsule = self.capsule
         Task { @MainActor in capsule.hide() }
@@ -86,23 +119,32 @@ actor DictationDaemon {
     private func finishSession(shiftSeen: Bool) async {
         guard let active = session else { return }
         session = nil
+        processingSession = active
         onState(.processing)
         let capsule = self.capsule
         // 所有结束路径（成功 / 太短 / 空结果 / 出错）统一收起胶囊。
+        // ESC 取消会先清掉 processingSession 并自行收起，避免旧 finishSession
+        // 在用户立刻重开录音时误隐藏新会话。
         defer {
-            onState(.idle)
-            Task { @MainActor in capsule.hide() }
+            if processingSession === active {
+                processingSession = nil
+                onState(.idle)
+                Task { @MainActor in capsule.hide() }
+            }
         }
 
         let text: String
         let duration: TimeInterval
         do {
-            (text, duration) = try await active.stop()
+            (text, duration) = try await withTimeout(seconds: 20, "识别收尾超时") {
+                try await active.stop()
+            }
         } catch {
             fputs("[asr] 识别失败：\(error)\n", stderr)
             return
         }
 
+        guard processingSession === active else { return }
         if duration < 0.15 {
             print("[dictation] 录音太短，已忽略")
             return
@@ -131,12 +173,14 @@ actor DictationDaemon {
             } catch {
                 fputs("[refine] 失败：\(error)，使用原始识别结果\n", stderr)
             }
+            guard processingSession === active else { return }
         }
         if shiftSeen {
             if let translated = await runPostExec(backend: Settings.resolvedBackend(), source: locale, text: finalText) {
                 finalText = translated
             }
         }
+        guard processingSession === active else { return }
 
         do {
             try await TextInserter.copyAndPaste(finalText)
@@ -179,6 +223,24 @@ actor DictationDaemon {
         } catch {
             fputs("[post-exec] 失败：\(error)，使用原始识别结果\n", stderr)
             return nil
+        }
+    }
+
+    private func withTimeout<T: Sendable>(
+        seconds: TimeInterval,
+        _ message: String,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        let nanoseconds = UInt64(seconds * 1_000_000_000)
+        return try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: nanoseconds)
+                throw RuntimeError(message)
+            }
+            guard let value = try await group.next() else { throw RuntimeError(message) }
+            group.cancelAll()
+            return value
         }
     }
 

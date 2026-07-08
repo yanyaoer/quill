@@ -287,17 +287,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let daemon = DictationDaemon(
             capsule: capsule,
             localeOverride: options.localeOverride,
-            onState: { [weak menu] state in
+            onState: { [weak menu, weak monitor] state in
                 Task { @MainActor in
                     switch state {
-                    case .idle: menu?.setState(.idle)
-                    case .recording: menu?.setState(.recording)
-                    case .processing: menu?.setState(.processing)
+                    case .idle:
+                        monitor?.setCancelArmed(false)
+                        menu?.setState(.idle)
+                    case .recording:
+                        monitor?.setCancelArmed(true)
+                        menu?.setState(.recording)
+                    case .processing:
+                        monitor?.setCancelArmed(true)
+                        menu?.setState(.processing)
                     }
                 }
             }
         )
         self.daemon = daemon
+        monitor.onCancelKeystroke = { [weak daemon] in
+            guard let daemon else { return }
+            Task { await daemon.cancelCurrent() }
+        }
 
         Task { await daemon.run(events: monitor.events) }
 
