@@ -11,6 +11,8 @@ struct CLIOptions {
     var localeOverride: String?
     var dumpCandidates = false
     var batterySetCharging: Bool?
+    var batterySetAdapter: Bool?
+    var batteryMaintainSelection: ChargeManagementSelection?
     var batteryStatus = false
 }
 
@@ -91,6 +93,33 @@ func parseArguments(_ args: [String]) throws -> CLIOptions {
             case "off": options.batterySetCharging = false
             default: throw CLIError.invalidArgument("--battery-set-charging 只接受 on 或 off")
             }
+        case "--battery-set-adapter":
+            i += 1
+            guard i < args.count else { throw CLIError.invalidArgument("--battery-set-adapter 需要 on 或 off") }
+            switch args[i] {
+            case "on": options.batterySetAdapter = true
+            case "off": options.batterySetAdapter = false
+            default: throw CLIError.invalidArgument("--battery-set-adapter 只接受 on 或 off")
+            }
+        case "--battery-maintain":
+            i += 1
+            guard i < args.count else { throw CLIError.invalidArgument("--battery-maintain 需要一个模式") }
+            guard let mode = ChargeManagementMode(rawValue: args[i]) else {
+                throw CLIError.invalidArgument("--battery-maintain 模式只接受 off|hold80|range70To80|custom")
+            }
+            let customRange: ChargeRange?
+            if mode == .custom {
+                guard i + 2 < args.count,
+                      let lower = Int(args[i + 1]),
+                      let upper = Int(args[i + 2]) else {
+                    throw CLIError.invalidArgument("--battery-maintain custom 需要 lower upper 两个整数")
+                }
+                customRange = try ChargeRange(lower: lower, upper: upper)
+                i += 2
+            } else {
+                customRange = nil
+            }
+            options.batteryMaintainSelection = try ChargeManagementSelection(mode: mode, customRange: customRange)
         case "--battery-status":
             options.batteryStatus = true
         default:
@@ -124,7 +153,7 @@ struct QuillApp {
             Foundation.exit(2)
         }
 
-        // 内部入口：由菜单栏通过 osascript 以管理员权限重入，直接写 AppleSMC 后退出。
+        // 内部入口：由菜单栏通过 osascript 以管理员权限重入，直接写 AppleSMC 充电开关后退出。
         if let enabled = options.batterySetCharging {
             do {
                 try SMCBatteryDriver().setCharging(enabled: enabled)
@@ -135,11 +164,50 @@ struct QuillApp {
             }
         }
 
+        // 内部入口：由菜单栏通过 osascript 以管理员权限重入，直接写 AppleSMC 电源输入开关后退出。
+        if let enabled = options.batterySetAdapter {
+            do {
+                try SMCBatteryDriver().setAdapter(enabled: enabled)
+                return
+            } catch {
+                fputs("写入 SMC 失败：\(error)\n", stderr)
+                Foundation.exit(1)
+            }
+        }
+
+        // 内部入口：由菜单栏通过 osascript 以管理员权限重入，一次完成 SMC 读取、策略判断和写入。
+        if let selection = options.batteryMaintainSelection {
+            let semaphore = DispatchSemaphore(value: 0)
+            var result: Result<String, Error>?
+            Task.detached {
+                do {
+                    let output = try await BatteryChargeController(allowPrivilegedHelper: false).maintain(selection)
+                    result = .success(output)
+                } catch {
+                    result = .failure(error)
+                }
+                semaphore.signal()
+            }
+            semaphore.wait()
+            switch result {
+            case .success(let output):
+                print(output)
+                return
+            case .failure(let error):
+                fputs("维护充电状态失败：\(error)\n", stderr)
+                Foundation.exit(1)
+            case .none:
+                fputs("维护充电状态失败：内部任务未返回\n", stderr)
+                Foundation.exit(1)
+            }
+        }
+
         // 内部/诊断入口：只读 AppleSMC，不改变充电状态。
         if options.batteryStatus {
             do {
                 let snapshot = try SMCBatteryDriver().snapshot()
-                print("batteryPercent=\(snapshot.percent) chargingEnabled=\(snapshot.isChargingEnabled)")
+                let adapter = snapshot.isAdapterEnabled.map(String.init(describing:)) ?? "unknown"
+                print("batteryPercent=\(snapshot.percent) chargingEnabled=\(snapshot.isChargingEnabled) adapterEnabled=\(adapter)")
                 return
             } catch {
                 fputs("读取 SMC 失败：\(error)\n", stderr)

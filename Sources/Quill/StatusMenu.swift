@@ -355,7 +355,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
                 let output = try await batteryController.maintain(selection)
                 fputs("[battery] \(output)\n", stderr)
                 guard !Task.isCancelled else { return }
-                batteryStatusItem.title = "当前：\(selection.statusTitle)"
+                batteryStatusItem.title = "当前：\(output)"
             } catch {
                 guard !Task.isCancelled else { return }
                 if showErrors {

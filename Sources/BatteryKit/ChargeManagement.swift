@@ -97,29 +97,64 @@ public struct ChargeManagementSelection: Equatable, Sendable {
 public struct BatterySnapshot: Equatable, Sendable {
     public let percent: Int
     public let isChargingEnabled: Bool
+    public let isAdapterEnabled: Bool?
+    public let canControlAdapter: Bool
 
-    public init(percent: Int, isChargingEnabled: Bool) {
+    public init(
+        percent: Int,
+        isChargingEnabled: Bool,
+        isAdapterEnabled: Bool? = nil,
+        canControlAdapter: Bool = false
+    ) {
         self.percent = percent
         self.isChargingEnabled = isChargingEnabled
+        self.isAdapterEnabled = isAdapterEnabled
+        self.canControlAdapter = canControlAdapter || isAdapterEnabled != nil
     }
 }
 
 public enum BatteryChargeAction: Equatable, Sendable {
     case noChange
-    case enableCharging
-    case disableCharging
+    case setCharging(enabled: Bool)
+    case setAdapter(enabled: Bool)
+    case setChargingAndAdapter(chargingEnabled: Bool, adapterEnabled: Bool)
 }
 
 public enum ChargePolicy {
     public static func action(for selection: ChargeManagementSelection, snapshot: BatterySnapshot) -> BatteryChargeAction {
         guard let target = selection.target else {
-            return snapshot.isChargingEnabled ? .noChange : .enableCharging
+            if snapshot.isChargingEnabled {
+                if snapshot.canControlAdapter {
+                    if snapshot.isAdapterEnabled == true { return .noChange }
+                } else {
+                    return .noChange
+                }
+            }
+            if snapshot.canControlAdapter {
+                return .setChargingAndAdapter(chargingEnabled: true, adapterEnabled: true)
+            }
+            return .setCharging(enabled: true)
         }
-        if snapshot.percent >= target.upper, snapshot.isChargingEnabled {
-            return .disableCharging
+
+        if snapshot.percent >= target.upper {
+            if snapshot.canControlAdapter {
+                if !snapshot.isChargingEnabled, snapshot.isAdapterEnabled == false { return .noChange }
+                return .setChargingAndAdapter(chargingEnabled: false, adapterEnabled: false)
+            }
+            guard snapshot.isChargingEnabled else { return .noChange }
+            return .setCharging(enabled: false)
         }
-        if snapshot.percent < target.lower, !snapshot.isChargingEnabled {
-            return .enableCharging
+
+        if snapshot.percent < target.lower {
+            if snapshot.canControlAdapter {
+                guard !snapshot.isChargingEnabled || snapshot.isAdapterEnabled == false else { return .noChange }
+                return .setChargingAndAdapter(chargingEnabled: true, adapterEnabled: true)
+            }
+            return snapshot.isChargingEnabled ? .noChange : .setCharging(enabled: true)
+        }
+
+        if snapshot.canControlAdapter, snapshot.isAdapterEnabled != true {
+            return .setAdapter(enabled: true)
         }
         return .noChange
     }
@@ -130,6 +165,7 @@ public enum BatteryChargeError: Error, CustomStringConvertible, Equatable {
     case smcServiceNotFound
     case smcOpenFailed(IOReturn)
     case smcCallFailed(operation: String, key: String, code: IOReturn)
+    case smcOperationFailed(operation: String, key: String, result: UInt8, status: UInt8)
     case unsupportedSMCKeys
     case invalidSMCValue(key: String)
     case privilegedHelperUnavailable
@@ -145,8 +181,10 @@ public enum BatteryChargeError: Error, CustomStringConvertible, Equatable {
             return "打开 AppleSMC 失败：IOReturn \(code)"
         case .smcCallFailed(let operation, let key, let code):
             return "AppleSMC \(operation) \(key) 失败：IOReturn \(code)"
+        case .smcOperationFailed(let operation, let key, let result, let status):
+            return "AppleSMC \(operation) \(key) 被 SMC 拒绝：result \(result), status \(status)"
         case .unsupportedSMCKeys:
-            return "当前固件不支持已知充电控制 SMC key（CHTE 或 CH0B/CH0C）。"
+            return "当前固件不支持已知充电/电源输入控制 SMC key。"
         case .invalidSMCValue(let key):
             return "AppleSMC \(key) 返回了无法解析的数据。"
         case .privilegedHelperUnavailable:
@@ -164,24 +202,46 @@ public enum BatteryChargeError: Error, CustomStringConvertible, Equatable {
 public struct BatteryChargeController: Sendable {
     private let driver: SMCBatteryDriver
     private let privilegedExecutablePath: String?
+    private let allowPrivilegedHelper: Bool
 
-    public init(privilegedExecutablePath: String? = ProcessInfo.processInfo.arguments.first) {
+    public init(
+        privilegedExecutablePath: String? = ProcessInfo.processInfo.arguments.first,
+        allowPrivilegedHelper: Bool = true
+    ) {
         self.driver = SMCBatteryDriver()
         self.privilegedExecutablePath = privilegedExecutablePath
+        self.allowPrivilegedHelper = allowPrivilegedHelper
     }
 
     public func maintain(_ selection: ChargeManagementSelection) async throws -> String {
+        do {
+            return try await maintainDirect(selection)
+        } catch let error as BatteryChargeError where allowPrivilegedHelper && error.canRetryWithPrivileges {
+            return try await runPrivilegedMaintain(selection)
+        }
+    }
+
+    private func maintainDirect(_ selection: ChargeManagementSelection) async throws -> String {
         let snapshot = try driver.snapshot()
         let action = ChargePolicy.action(for: selection, snapshot: snapshot)
         switch action {
         case .noChange:
-            return "电量 \(snapshot.percent)%，充电状态无需变更（\(selection.statusTitle)）。"
-        case .enableCharging:
-            try await setCharging(enabled: true)
-            return "电量 \(snapshot.percent)%，已恢复充电（\(selection.statusTitle)）。"
-        case .disableCharging:
-            try await setCharging(enabled: false)
-            return "电量 \(snapshot.percent)%，已停止充电（\(selection.statusTitle)）。"
+            return noChangeMessage(snapshot: snapshot, selection: selection)
+        case .setCharging(let enabled):
+            try await setCharging(enabled: enabled)
+            return chargingMessage(enabled: enabled, percent: snapshot.percent, selection: selection)
+        case .setAdapter(let enabled):
+            try await setAdapter(enabled: enabled)
+            return adapterMessage(enabled: enabled, percent: snapshot.percent, selection: selection)
+        case .setChargingAndAdapter(let chargingEnabled, let adapterEnabled):
+            try await setChargingAndAdapter(chargingEnabled: chargingEnabled, adapterEnabled: adapterEnabled)
+            if chargingEnabled, adapterEnabled {
+                return "电量 \(snapshot.percent)%，已恢复电源输入并恢复充电（\(selection.statusTitle)）。"
+            }
+            if !chargingEnabled, !adapterEnabled {
+                return "电量 \(snapshot.percent)%，已停止充电并切断电源输入，开始放电至区间内（\(selection.statusTitle)）。"
+            }
+            return "电量 \(snapshot.percent)%，已更新充电与电源输入状态（\(selection.statusTitle)）。"
         }
     }
 
@@ -193,22 +253,101 @@ public struct BatteryChargeController: Sendable {
     private func setCharging(enabled: Bool) async throws {
         do {
             try driver.setCharging(enabled: enabled)
-        } catch BatteryChargeError.smcCallFailed {
-            try await runPrivilegedSetCharging(enabled: enabled)
-        } catch BatteryChargeError.smcOpenFailed {
+        } catch let error as BatteryChargeError where allowPrivilegedHelper && error.canRetryWithPrivileges {
             try await runPrivilegedSetCharging(enabled: enabled)
         }
     }
 
+    private func setAdapter(enabled: Bool) async throws {
+        do {
+            try driver.setAdapter(enabled: enabled)
+        } catch let error as BatteryChargeError where allowPrivilegedHelper && error.canRetryWithPrivileges {
+            try await runPrivilegedSetAdapter(enabled: enabled)
+        }
+    }
+
+    private func setChargingAndAdapter(chargingEnabled: Bool, adapterEnabled: Bool) async throws {
+        if adapterEnabled {
+            try await setAdapter(enabled: true)
+            try await setCharging(enabled: chargingEnabled)
+        } else {
+            try await setCharging(enabled: chargingEnabled)
+            try await setAdapter(enabled: false)
+        }
+    }
+
     private func runPrivilegedSetCharging(enabled: Bool) async throws {
+        _ = try await runPrivileged(arguments: ["--battery-set-charging", enabled ? "on" : "off"])
+    }
+
+    private func runPrivilegedSetAdapter(enabled: Bool) async throws {
+        _ = try await runPrivileged(arguments: ["--battery-set-adapter", enabled ? "on" : "off"])
+    }
+
+    private func runPrivilegedMaintain(_ selection: ChargeManagementSelection) async throws -> String {
+        let output = try await runPrivileged(arguments: privilegedMaintainArguments(for: selection))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if output.isEmpty {
+            return "管理员权限维护完成（\(selection.statusTitle)）。"
+        }
+        return output
+    }
+
+    private func privilegedMaintainArguments(for selection: ChargeManagementSelection) -> [String] {
+        switch (selection.mode, selection.target) {
+        case (.custom, .range(let range)):
+            return ["--battery-maintain", selection.mode.rawValue, String(range.lower), String(range.upper)]
+        default:
+            return ["--battery-maintain", selection.mode.rawValue]
+        }
+    }
+
+    private func runPrivileged(arguments: [String]) async throws -> String {
         guard let executable = privilegedExecutablePath, !executable.isEmpty else {
             throw BatteryChargeError.privilegedHelperUnavailable
         }
-        let command = "\(shellQuote(executable)) --battery-set-charging \(enabled ? "on" : "off")"
+        let command = ([executable] + arguments).map(shellQuote).joined(separator: " ")
         let script = "do shell script \(appleScriptString(command)) with administrator privileges"
         let result = await runProcess(executable: "/usr/bin/osascript", arguments: ["-e", script], timeout: 120)
         guard result.status == 0 else {
             throw BatteryChargeError.privilegedCommandFailed(status: result.status, output: result.output)
+        }
+        return result.output
+    }
+
+    private func noChangeMessage(snapshot: BatterySnapshot, selection: ChargeManagementSelection) -> String {
+        if let target = selection.target,
+           snapshot.percent >= target.upper,
+           !snapshot.isChargingEnabled,
+           snapshot.isAdapterEnabled == false {
+            return "电量 \(snapshot.percent)%，正在从电池放电至 \(target.displayTitle)（\(selection.statusTitle)）。"
+        }
+        if !snapshot.isChargingEnabled {
+            return "电量 \(snapshot.percent)%，已停止充电（\(selection.statusTitle)）。"
+        }
+        return "电量 \(snapshot.percent)%，充电状态无需变更（\(selection.statusTitle)）。"
+    }
+
+    private func chargingMessage(enabled: Bool, percent: Int, selection: ChargeManagementSelection) -> String {
+        enabled
+            ? "电量 \(percent)%，已恢复充电（\(selection.statusTitle)）。"
+            : "电量 \(percent)%，已停止充电（\(selection.statusTitle)）。"
+    }
+
+    private func adapterMessage(enabled: Bool, percent: Int, selection: ChargeManagementSelection) -> String {
+        enabled
+            ? "电量 \(percent)%，已恢复电源输入（\(selection.statusTitle)）。"
+            : "电量 \(percent)%，已切断电源输入，开始从电池放电（\(selection.statusTitle)）。"
+    }
+}
+
+private extension BatteryChargeError {
+    var canRetryWithPrivileges: Bool {
+        switch self {
+        case .smcOpenFailed, .smcCallFailed, .smcOperationFailed:
+            return true
+        default:
+            return false
         }
     }
 }
@@ -221,13 +360,38 @@ public struct SMCBatteryDriver: Sendable {
         let percentBytes = try smc.read(key: "BUIC")
         guard let first = percentBytes.first else { throw BatteryChargeError.invalidSMCValue(key: "BUIC") }
         let charging = try chargingControl(using: smc)
-        return BatterySnapshot(percent: Int(first), isChargingEnabled: try charging.isEnabled(using: smc))
+        let adapters = adapterControls(using: smc)
+        let adapterEnabled = adapters.lazy.compactMap { try? $0.isEnabled(using: smc) }.first
+        return BatterySnapshot(
+            percent: Int(first),
+            isChargingEnabled: try charging.isEnabled(using: smc),
+            isAdapterEnabled: adapterEnabled,
+            canControlAdapter: !adapters.isEmpty
+        )
     }
 
     public func setCharging(enabled: Bool) throws {
         let smc = try AppleSMCConnection()
         let charging = try chargingControl(using: smc)
         try charging.set(enabled: enabled, using: smc)
+    }
+
+    public func setAdapter(enabled: Bool) throws {
+        let smc = try AppleSMCConnection()
+        let adapters = adapterControls(using: smc)
+        guard !adapters.isEmpty else {
+            throw BatteryChargeError.unsupportedSMCKeys
+        }
+        var lastError: Error?
+        for adapter in adapters {
+            do {
+                try adapter.set(enabled: enabled, using: smc)
+                return
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? BatteryChargeError.unsupportedSMCKeys
     }
 
     private func chargingControl(using smc: AppleSMCConnection) throws -> ChargingControl {
@@ -238,6 +402,10 @@ public struct SMCBatteryDriver: Sendable {
             return .legacy
         }
         throw BatteryChargeError.unsupportedSMCKeys
+    }
+
+    private func adapterControls(using smc: AppleSMCConnection) -> [AdapterControl] {
+        AdapterControl.allCases.filter { smc.canRead(key: $0.key) }
     }
 }
 
@@ -265,6 +433,37 @@ private enum ChargingControl {
             try smc.write(key: "CH0B", bytes: [value])
             try smc.write(key: "CH0C", bytes: [value])
         }
+    }
+}
+
+private enum AdapterControl: CaseIterable {
+    case ch0i
+    case ch0j
+    case chie
+
+    var key: String {
+        switch self {
+        case .ch0i: return "CH0I"
+        case .ch0j: return "CH0J"
+        case .chie: return "CHIE"
+        }
+    }
+
+    private var disabledValue: UInt8 {
+        switch self {
+        case .ch0i, .ch0j: return 0x01
+        case .chie: return 0x08
+        }
+    }
+
+    func isEnabled(using smc: AppleSMCConnection) throws -> Bool {
+        let bytes = try smc.read(key: key)
+        guard let first = bytes.first else { throw BatteryChargeError.invalidSMCValue(key: key) }
+        return first == 0x00
+    }
+
+    func set(enabled: Bool, using smc: AppleSMCConnection) throws {
+        try smc.write(key: key, bytes: [enabled ? 0x00 : disabledValue])
     }
 }
 
@@ -328,6 +527,14 @@ private final class AppleSMCConnection {
         )
         guard result == kIOReturnSuccess else {
             throw BatteryChargeError.smcCallFailed(operation: operation, key: key, code: result)
+        }
+        guard output.result == 0, output.status == 0 else {
+            throw BatteryChargeError.smcOperationFailed(
+                operation: operation,
+                key: key,
+                result: output.result,
+                status: output.status
+            )
         }
         return output
     }

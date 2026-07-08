@@ -97,7 +97,7 @@ defaults write com.yanyao.quill batteryChargeUpperLimit -int 80
 
 ## 充电管理
 
-菜单栏「充电管理」内置 AppleSMC 读写，不依赖 `batt`、`battery`、AlDente 或其他外部组件。Quill 运行时每 60 秒检查一次电量：低于下限时恢复充电，达到上限时停止充电；写入 SMC 时会通过系统管理员权限弹窗重入自身的 `quill --battery-set-charging on|off` 内部入口。
+菜单栏「充电管理」内置 AppleSMC 读写，不依赖 `batt`、`battery`、AlDente 或其他外部组件。Quill 运行时每 60 秒检查一次电量：低于下限时恢复电源输入并恢复充电，达到上限时停止充电并断开电源输入，让电池放电回到区间内；写入 SMC 时会通过系统管理员权限弹窗重入自身的内部入口。
 
 | 选项 | 行为 |
 |------|------|
@@ -106,7 +106,7 @@ defaults write com.yanyao.quill batteryChargeUpperLimit -int 80
 | 维持在 70–80% | 低于 70% 允许充电，达到 80% 停止充电 |
 | 自定义范围… | 输入整数百分比，要求 `10 <= 下限 < 上限 <= 100` |
 
-实现使用 AppleSMC key：优先 Tahoe/macOS 26 的 `CHTE`，否则回退旧固件的 `CH0B`/`CH0C`；电量读取使用 `BUIC`。如果当前 MacBook 固件不暴露这些 key，或用户取消管理员权限弹窗，菜单会显示错误。
+实现使用 AppleSMC key：优先 Tahoe/macOS 26 的 `CHTE`，否则回退旧固件的 `CH0B`/`CH0C` 控制充电；使用 `CH0I` 控制电源输入以主动放电；电量读取使用 `BUIC`。如果当前 MacBook 固件不暴露这些 key，或用户取消管理员权限弹窗，菜单会显示错误。断开电源输入等效于逻辑拔掉电源适配器，合盖外接屏场景可能导致系统睡眠。
 
 请避免同时开启 AlDente、Apple 原生充电限制、`batt`、`battery` 等多个充电控制器，防止它们互相覆盖 SMC 状态。Quill 必须保持运行才能维持区间控制；可在菜单栏开启「登录时启动」。
 

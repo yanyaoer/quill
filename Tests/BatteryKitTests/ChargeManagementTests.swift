@@ -66,7 +66,11 @@ final class ChargePolicyTests: XCTestCase {
         let selection = try ChargeManagementSelection(mode: .off)
         let cases: [(snapshot: BatterySnapshot, action: BatteryChargeAction)] = [
             (BatterySnapshot(percent: 20, isChargingEnabled: true), .noChange),
-            (BatterySnapshot(percent: 20, isChargingEnabled: false), .enableCharging),
+            (BatterySnapshot(percent: 20, isChargingEnabled: false), .setCharging(enabled: true)),
+            (
+                BatterySnapshot(percent: 20, isChargingEnabled: false, isAdapterEnabled: false),
+                .setChargingAndAdapter(chargingEnabled: true, adapterEnabled: true)
+            ),
         ]
 
         for testCase in cases {
@@ -77,11 +81,23 @@ final class ChargePolicyTests: XCTestCase {
     func testHold80DisablesAtOrAboveLimitAndEnablesBelowLimitWhenDisabled() throws {
         let selection = try ChargeManagementSelection(mode: .hold80)
         let cases: [(snapshot: BatterySnapshot, action: BatteryChargeAction)] = [
-            (BatterySnapshot(percent: 79, isChargingEnabled: false), .enableCharging),
+            (BatterySnapshot(percent: 79, isChargingEnabled: false), .setCharging(enabled: true)),
             (BatterySnapshot(percent: 79, isChargingEnabled: true), .noChange),
-            (BatterySnapshot(percent: 80, isChargingEnabled: true), .disableCharging),
-            (BatterySnapshot(percent: 81, isChargingEnabled: true), .disableCharging),
+            (BatterySnapshot(percent: 80, isChargingEnabled: true), .setCharging(enabled: false)),
+            (BatterySnapshot(percent: 81, isChargingEnabled: true), .setCharging(enabled: false)),
             (BatterySnapshot(percent: 80, isChargingEnabled: false), .noChange),
+            (
+                BatterySnapshot(percent: 100, isChargingEnabled: true, isAdapterEnabled: true),
+                .setChargingAndAdapter(chargingEnabled: false, adapterEnabled: false)
+            ),
+            (
+                BatterySnapshot(percent: 100, isChargingEnabled: false, isAdapterEnabled: false),
+                .noChange
+            ),
+            (
+                BatterySnapshot(percent: 79, isChargingEnabled: false, isAdapterEnabled: false),
+                .setChargingAndAdapter(chargingEnabled: true, adapterEnabled: true)
+            ),
         ]
 
         for testCase in cases {
@@ -92,14 +108,38 @@ final class ChargePolicyTests: XCTestCase {
     func testRange70To80DisablesAboveBandEnablesBelowBandAndNoOpsInsideBand() throws {
         let selection = try ChargeManagementSelection(mode: .range70To80)
         let cases: [(snapshot: BatterySnapshot, action: BatteryChargeAction)] = [
-            (BatterySnapshot(percent: 69, isChargingEnabled: false), .enableCharging),
+            (BatterySnapshot(percent: 69, isChargingEnabled: false), .setCharging(enabled: true)),
             (BatterySnapshot(percent: 69, isChargingEnabled: true), .noChange),
             (BatterySnapshot(percent: 70, isChargingEnabled: false), .noChange),
             (BatterySnapshot(percent: 75, isChargingEnabled: true), .noChange),
             (BatterySnapshot(percent: 79, isChargingEnabled: false), .noChange),
-            (BatterySnapshot(percent: 80, isChargingEnabled: true), .disableCharging),
-            (BatterySnapshot(percent: 81, isChargingEnabled: true), .disableCharging),
+            (BatterySnapshot(percent: 80, isChargingEnabled: true), .setCharging(enabled: false)),
+            (BatterySnapshot(percent: 81, isChargingEnabled: true), .setCharging(enabled: false)),
             (BatterySnapshot(percent: 80, isChargingEnabled: false), .noChange),
+            (
+                BatterySnapshot(percent: 100, isChargingEnabled: false, isAdapterEnabled: true),
+                .setChargingAndAdapter(chargingEnabled: false, adapterEnabled: false)
+            ),
+            (
+                BatterySnapshot(percent: 100, isChargingEnabled: false, canControlAdapter: true),
+                .setChargingAndAdapter(chargingEnabled: false, adapterEnabled: false)
+            ),
+            (
+                BatterySnapshot(percent: 100, isChargingEnabled: false, isAdapterEnabled: false),
+                .noChange
+            ),
+            (
+                BatterySnapshot(percent: 79, isChargingEnabled: false, isAdapterEnabled: false),
+                .setAdapter(enabled: true)
+            ),
+            (
+                BatterySnapshot(percent: 79, isChargingEnabled: false, canControlAdapter: true),
+                .setAdapter(enabled: true)
+            ),
+            (
+                BatterySnapshot(percent: 69, isChargingEnabled: false, isAdapterEnabled: false),
+                .setChargingAndAdapter(chargingEnabled: true, adapterEnabled: true)
+            ),
         ]
 
         for testCase in cases {
@@ -111,11 +151,15 @@ final class ChargePolicyTests: XCTestCase {
         let customRange = try ChargeRange(lower: 65, upper: 85)
         let selection = try ChargeManagementSelection(mode: .custom, customRange: customRange)
         let cases: [(snapshot: BatterySnapshot, action: BatteryChargeAction)] = [
-            (BatterySnapshot(percent: 64, isChargingEnabled: false), .enableCharging),
+            (BatterySnapshot(percent: 64, isChargingEnabled: false), .setCharging(enabled: true)),
             (BatterySnapshot(percent: 65, isChargingEnabled: false), .noChange),
             (BatterySnapshot(percent: 84, isChargingEnabled: true), .noChange),
-            (BatterySnapshot(percent: 85, isChargingEnabled: true), .disableCharging),
-            (BatterySnapshot(percent: 86, isChargingEnabled: true), .disableCharging),
+            (BatterySnapshot(percent: 85, isChargingEnabled: true), .setCharging(enabled: false)),
+            (BatterySnapshot(percent: 86, isChargingEnabled: true), .setCharging(enabled: false)),
+            (
+                BatterySnapshot(percent: 86, isChargingEnabled: true, isAdapterEnabled: true),
+                .setChargingAndAdapter(chargingEnabled: false, adapterEnabled: false)
+            ),
         ]
 
         for testCase in cases {
