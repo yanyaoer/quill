@@ -22,7 +22,7 @@ enum AppleTranslator {
         case .supported:
             throw RuntimeError("Apple 翻译语言包未下载：\(source) → \(target)。请到 系统设置 → 通用 → 语言与地区 → 翻译语言 添加，或在菜单栏「+Shift 处理」切换其他 backend。")
         case .unsupported:
-            throw RuntimeError("Apple 翻译不支持此语言对：\(source) → \(target)。可用 defaults write com.openless.cli translateTarget <lang> 换目标语言，或在菜单栏「+Shift 处理」切换其他 backend。")
+            throw RuntimeError("Apple 翻译不支持此语言对：\(source) → \(target)。可用 defaults write com.yanyao.quill translateTarget <lang> 换目标语言，或在菜单栏「+Shift 处理」切换其他 backend。")
         @unknown default:
             throw RuntimeError("Apple 翻译返回未知状态：\(status)")
         }

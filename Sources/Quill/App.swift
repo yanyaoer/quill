@@ -25,10 +25,10 @@ enum CLIError: Error, CustomStringConvertible {
     }
 
     static let usage = """
-    OpenLess — macOS 菜单栏长按快捷键听写（Apple SpeechAnalyzer）
+    Quill — macOS 菜单栏长按快捷键听写（Apple SpeechAnalyzer）
 
     用法：
-      openless-cli [--locale <id>] [--once /path/audio.wav]
+      quill [--locale <id>] [--once /path/audio.wav]
 
     Options:
       --once <path>       识别一个音频文件后退出（调试 / 预热权限与语言资源）
@@ -37,21 +37,21 @@ enum CLIError: Error, CustomStringConvertible {
       --help, -h          显示帮助
 
     配置持久化在 UserDefaults（菜单栏或 defaults write 均可改）：
-      defaults write com.openless.cli hotkey right-command   # 触发键
-      defaults write com.openless.cli launcherHotkey cmd-space  # 启动器热键（cmd|option|control|cmd-shift + -space，disabled 停用）
-      defaults write com.openless.cli locale zh-CN           # 识别语言（兼源语言；菜单栏「识别语言」可切换）
-      defaults write com.openless.cli backend apple          # +Shift: apple|gemini|command|none
-      defaults write com.openless.cli translateTarget en-US  # Apple 翻译目标语言
-      defaults write com.openless.cli geminiModel \(Settings.defaultGeminiModel)
-      defaults write com.openless.cli geminiThinking -int 0  # 0=minimal, -1=dynamic, N=token 预算
-      defaults write com.openless.cli geminiPrompt '... $1 ...'
-      defaults write com.openless.cli postExecCommand '... $1 ...'
-      defaults write com.openless.cli clipboardHistory -bool false  # 停用剪贴板历史（⇧⌘V）
-      defaults write com.openless.cli clipboardMaxItems -int 500    # 历史条数上限
-      defaults write com.openless.cli clipboardNonTextTTLDays -int 7  # 图片/文件保留天数
-      defaults write com.openless.cli llmRefine -bool true          # LLM 识别纠错（OpenAI 兼容）
-      defaults write com.openless.cli llmBaseURL https://api.openai.com/v1
-      defaults write com.openless.cli llmModel gpt-4o-mini
+      defaults write com.yanyao.quill hotkey right-command   # 触发键
+      defaults write com.yanyao.quill launcherHotkey cmd-space  # 启动器热键（cmd|option|control|cmd-shift + -space，disabled 停用）
+      defaults write com.yanyao.quill locale zh-CN           # 识别语言（兼源语言；菜单栏「识别语言」可切换）
+      defaults write com.yanyao.quill backend apple          # +Shift: apple|gemini|command|none
+      defaults write com.yanyao.quill translateTarget en-US  # Apple 翻译目标语言
+      defaults write com.yanyao.quill geminiModel \(Settings.defaultGeminiModel)
+      defaults write com.yanyao.quill geminiThinking -int 0  # 0=minimal, -1=dynamic, N=token 预算
+      defaults write com.yanyao.quill geminiPrompt '... $1 ...'
+      defaults write com.yanyao.quill postExecCommand '... $1 ...'
+      defaults write com.yanyao.quill clipboardHistory -bool false  # 停用剪贴板历史（⇧⌘V）
+      defaults write com.yanyao.quill clipboardMaxItems -int 500    # 历史条数上限
+      defaults write com.yanyao.quill clipboardNonTextTTLDays -int 7  # 图片/文件保留天数
+      defaults write com.yanyao.quill llmRefine -bool true          # LLM 识别纠错（OpenAI 兼容）
+      defaults write com.yanyao.quill llmBaseURL https://api.openai.com/v1
+      defaults write com.yanyao.quill llmModel gpt-4o-mini
       Gemini API key 存 Keychain：菜单栏 → 设置 Gemini API Key…
       LLM API key 存 Keychain：菜单栏 → LLM Refinement → 设置…
 
@@ -95,7 +95,7 @@ struct RuntimeError: Error, CustomStringConvertible {
 // MARK: - App
 
 @main
-struct OpenLessApp {
+struct QuillApp {
     static func main() {
         let options: CLIOptions
         do {
@@ -285,7 +285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try monitor.start()
                     tapRunning = true
                     menu.setState(.idle)
-                    print(String(format: "OpenLess 已就绪（%.0fms）。长按 \(Settings.hotkey.rawValue) 录音（\(options.localeOverride ?? Settings.locale)），+Shift 走 \(Settings.backendKind.menuTitle)，启动器热键 \(Settings.launcherHotkey.menuTitle)，剪贴板历史 \(Settings.clipboardHistoryEnabled ? "⇧⌘V" : "已停用")。",
+                    print(String(format: "Quill 已就绪（%.0fms）。长按 \(Settings.hotkey.rawValue) 录音（\(options.localeOverride ?? Settings.locale)），+Shift 走 \(Settings.backendKind.menuTitle)，启动器热键 \(Settings.launcherHotkey.menuTitle)，剪贴板历史 \(Settings.clipboardHistoryEnabled ? "⇧⌘V" : "已停用")。",
                                  Date().timeIntervalSince(launchedAt) * 1000))
                 } catch {
                     menu.setState(.blocked("缺辅助功能权限 — 系统设置 → 辅助功能"))

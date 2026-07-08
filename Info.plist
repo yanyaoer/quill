@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key>
-  <string>com.openless.cli</string>
+  <string>com.yanyao.quill</string>
   <key>CFBundleName</key>
-  <string>OpenLess</string>
+  <string>Quill</string>
   <key>CFBundleExecutable</key>
-  <string>openless-cli</string>
+  <string>quill</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -20,12 +20,12 @@
   <key>LSUIElement</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>OpenLess CLI 需要麦克风权限来录音听写。</string>
+  <string>Quill 需要麦克风权限来录音听写。</string>
   <key>NSSpeechRecognitionUsageDescription</key>
-  <string>OpenLess CLI 使用 Apple SpeechAnalyzer 将录音转成文本。</string>
+  <string>Quill 使用 Apple SpeechAnalyzer 将录音转成文本。</string>
   <key>NSAccessibilityUsageDescription</key>
-  <string>OpenLess CLI 需要辅助功能权限来监听全局快捷键并把文本粘贴到当前光标位置。</string>
+  <string>Quill 需要辅助功能权限来监听全局快捷键并把文本粘贴到当前光标位置。</string>
   <key>NSAppleEventsUsageDescription</key>
-  <string>OpenLess 启动器通过 Shortcuts Events 列出并运行快捷指令（shortcuts 命令不可用时的兜底）。</string>
+  <string>Quill 启动器通过 Shortcuts Events 列出并运行快捷指令（shortcuts 命令不可用时的兜底）。</string>
 </dict>
 </plist>

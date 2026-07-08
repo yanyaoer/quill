@@ -29,7 +29,7 @@ launcher 从 WayLauncher 单文件迁移而来（`Launcher.swift` 553 行 UI+控
 ## 架构
 
 ```
-Package: openless-cli
+Package: quill
 ├── LauncherKit（新 library target；允许 AppKit 的非窗口 API——NSWorkspace/
 │   NSPasteboard/NSAppleScript，禁止任何视图/窗口/事件）
 │   ├── Candidate.swift        // Candidate / CandidateKind / CandidateAction（值类型）
@@ -45,7 +45,7 @@ Package: openless-cli
 │   ├── ActionRunner.swift     // 执行：open app / run shortcut / copy pass field / shell
 │   ├── TOTP.swift             // otpauth 解析 + HMAC（纯函数，重点单测对象）
 │   └── ProcessRunner.swift    // 现 LauncherShell
-├── OpenLessCLICore → OpenLessCLI（现 executable target，依赖 LauncherKit）
+├── Quill（executable target，依赖 LauncherKit）
 │   └── Launcher/
 │       ├── LauncherPanel.swift       // NSPanel 封装（全部防坑约束集中于此，见「不变量」）
 │       ├── LauncherViewController.swift  // 列表/键盘路由，动作全部转发 Kit
@@ -110,6 +110,6 @@ showError）驱动界面。`loadGeneration` 手工防串号删除，由 actor �
 
 - `swift test`：Matcher（表驱动）、TOTP（RFC 6238 测试向量）、Index（临时库
   增改删 + generation 回滚）、pass 内容解析。
-- `swift run openless-cli --dump-candidates`：输出与重构前 diff 一致。
+- `swift run quill --dump-candidates`：输出与重构前 diff 一致。
 - 手工回归清单：⌘Space 唤起即可输入；↑↓/回车/ESC；打开 App 焦点交接；
   pass 三字段复制；失焦收窗；gpg pinentry 不误收窗；听写全流程不受影响。

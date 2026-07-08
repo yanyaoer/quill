@@ -7,11 +7,11 @@ import SQLite3
 final class Index: Sendable {
     let databasePath: String
 
-    /// 默认库：~/Library/Caches/OpenLess/candidates.sqlite
+    /// 默认库：~/Library/Caches/Quill/candidates.sqlite
     convenience init() {
         let cachesURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        let directory = cachesURL.appendingPathComponent("OpenLess", isDirectory: true)
+        let directory = cachesURL.appendingPathComponent("Quill", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         self.init(databasePath: directory.appendingPathComponent("candidates.sqlite").path)
     }

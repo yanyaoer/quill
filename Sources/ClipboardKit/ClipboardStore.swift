@@ -38,11 +38,11 @@ public struct ClipboardItemPayload: Equatable, Sendable {
 public final class ClipboardStore: Sendable {
     public let databasePath: String
 
-    /// 默认库：~/Library/Application Support/OpenLess/clipboard.sqlite（用户数据，不放 Caches）。
+    /// 默认库：~/Library/Application Support/Quill/clipboard.sqlite（用户数据，不放 Caches）。
     public convenience init() {
         let supportURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        let directory = supportURL.appendingPathComponent("OpenLess", isDirectory: true)
+        let directory = supportURL.appendingPathComponent("Quill", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         self.init(databasePath: directory.appendingPathComponent("clipboard.sqlite").path)
     }

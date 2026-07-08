@@ -39,7 +39,7 @@ enum DictationLanguage: String, CaseIterable {
     }
 }
 
-/// 全部配置直读直写 UserDefaults（域 = com.openless.cli；裸二进制靠 -sectcreate
+/// 全部配置直读直写 UserDefaults（域 = com.yanyao.quill；裸二进制靠 -sectcreate
 /// 嵌入的 Info.plist 提供同一 bundle id，与 .app 形态共享一份配置）。
 /// 无缓存、无观察者：菜单改完下一次录音即生效。Gemini API key 走 Keychain。
 enum Settings {
@@ -240,7 +240,7 @@ private final class EnvKeyCache: @unchecked Sendable {
 // MARK: - Keychain
 
 enum KeychainStore {
-    private static let service = "com.openless.cli"
+    private static let service = "com.yanyao.quill"
 
     private static func baseQuery(account: String) -> [String: Any] {
         [

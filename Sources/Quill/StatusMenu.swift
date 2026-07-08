@@ -117,7 +117,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(loginItem)
         menu.addItem(.separator())
 
-        menu.addItem(NSMenuItem(title: "退出 OpenLess", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "退出 Quill", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
         setState(.idle)
     }
@@ -140,7 +140,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     }
 
     private func setIcon(_ symbolName: String) {
-        statusItem.button?.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "OpenLess")
+        statusItem.button?.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Quill")
     }
 
     // 打开菜单时刷新勾选与登录项状态（不做缓存，直读 Settings/SMAppService）。
