@@ -147,3 +147,29 @@ final class ClipboardStoreTests: XCTestCase {
         XCTAssertEqual(store.recentSummaries(limit: 10).count, 2)
     }
 }
+
+final class ClipboardTextSanitizerTests: XCTestCase {
+    func testStripsAnsiCSIAndBracketedPasteMarkers() {
+        let text = "\u{1B}[31mred\u{1B}[0m \u{1B}[200~paste\u{1B}[201~"
+        XCTAssertEqual(ClipboardTextSanitizer.sanitize(text), "red paste")
+    }
+
+    func testStripsRenderedEscapeCSIFromTerminalCopies() {
+        let text = "set -g status-right '#{=22:pane_title} %H:%M %d-%b-%y @yányào.com'\u{241B}[27;5;106~"
+        XCTAssertEqual(
+            ClipboardTextSanitizer.sanitize(text),
+            "set -g status-right '#{=22:pane_title} %H:%M %d-%b-%y @yányào.com'"
+        )
+        XCTAssertEqual(ClipboardTextSanitizer.sanitize("Press \u{241B} to cancel"), "Press \u{241B} to cancel")
+    }
+
+    func testStripsOSCHyperlinkWrappersAndShellIntegrationMarks() {
+        let text = "\u{1B}]133;A\u{07}prompt \u{1B}]8;;https://example.com\u{07}label\u{1B}]8;;\u{07}"
+        XCTAssertEqual(ClipboardTextSanitizer.sanitize(text), "prompt label")
+    }
+
+    func testRemovesControlsButPreservesTabsAndNewlines() {
+        let text = "a\0b\u{7F}c\td\re\r\nf\n"
+        XCTAssertEqual(ClipboardTextSanitizer.sanitize(text), "abc\td\ne\nf\n")
+    }
+}

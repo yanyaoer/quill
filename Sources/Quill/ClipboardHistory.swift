@@ -103,9 +103,11 @@ final class ClipboardHistory {
         if let image = pngData(from: pasteboard) {
             return (.image, nil, image.data, "图片 \(image.pixelsWide)×\(image.pixelsHigh)")
         }
-        if let string = pasteboard.string(forType: .string),
-           !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return (.text, string, nil, singleLine(string))
+        if let string = pasteboard.string(forType: .string) {
+            let text = ClipboardTextSanitizer.sanitize(string)
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return (.text, text, nil, singleLine(text))
+            }
         }
         return nil
     }
@@ -163,7 +165,11 @@ final class ClipboardHistory {
         let wrote: Bool
         switch payload.kind {
         case .text:
-            wrote = payload.text.map { pasteboard.setString($0, forType: .string) } ?? false
+            wrote = payload.text.map {
+                let text = ClipboardTextSanitizer.sanitize($0)
+                return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                    pasteboard.setString(text, forType: .string)
+            } ?? false
         case .image:
             wrote = payload.blob.map { pasteboard.setData($0, forType: .png) } ?? false
         case .file:
