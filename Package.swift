@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS("26.0")],
     products: [
         .executable(name: "quill", targets: ["Quill"]),
+        .executable(name: "quill-battery-helper", targets: ["QuillBatteryHelper"]),
     ],
     targets: [
         .target(name: "QuillCore"),
@@ -15,6 +16,10 @@ let package = Package(
         .target(name: "ClipboardKit"),
         // 充电管理策略与 AppleSMC 读写：依赖 IOKit；AppKit 菜单装配在 Quill 层。
         .target(name: "BatteryKit"),
+        .executableTarget(
+            name: "QuillBatteryHelper",
+            dependencies: ["BatteryKit"]
+        ),
         .executableTarget(
             name: "Quill",
             dependencies: ["QuillCore", "LauncherKit", "ClipboardKit", "BatteryKit"],

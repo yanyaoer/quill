@@ -10,11 +10,9 @@ struct CLIOptions {
     var onceAudioPath: String?
     var localeOverride: String?
     var dumpCandidates = false
-    var batterySetCharging: Bool?
-    var batterySetAdapter: Bool?
-    var batteryMaintainSelection: ChargeManagementSelection?
     var batteryStatus = false
-    var batterySetChargingAndAdapter: (charging: Bool, adapter: Bool)?
+    var batteryInstallHelperUID: uid_t?
+    var batteryHelperStatus = false
 }
 
 enum CLIError: Error, CustomStringConvertible {
@@ -86,56 +84,15 @@ func parseArguments(_ args: [String]) throws -> CLIOptions {
             options.onceAudioPath = args[i]
         case "--dump-candidates":
             options.dumpCandidates = true
-        case "--battery-set-charging":
+        case "--battery-install-helper":
             i += 1
-            guard i < args.count else { throw CLIError.invalidArgument("--battery-set-charging 需要 on 或 off") }
-            switch args[i] {
-            case "on": options.batterySetCharging = true
-            case "off": options.batterySetCharging = false
-            default: throw CLIError.invalidArgument("--battery-set-charging 只接受 on 或 off")
+            guard i < args.count,
+                  let value = UInt32(args[i]), value > 0 else {
+                throw CLIError.invalidArgument("--battery-install-helper 需要安装用户 UID")
             }
-        case "--battery-set-adapter":
-            i += 1
-            guard i < args.count else { throw CLIError.invalidArgument("--battery-set-adapter 需要 on 或 off") }
-            switch args[i] {
-            case "on": options.batterySetAdapter = true
-            case "off": options.batterySetAdapter = false
-            default: throw CLIError.invalidArgument("--battery-set-adapter 只接受 on 或 off")
-            }
-        case "--battery-set-charging-and-adapter":
-            i += 2
-            guard i < args.count else { throw CLIError.invalidArgument("--battery-set-charging-and-adapter 需要 charging(on/off) 和 adapter(on/off)") }
-            let c, a: Bool
-            switch args[i - 1] {
-            case "on": c = true
-            case "off": c = false
-            default: throw CLIError.invalidArgument("--battery-set-charging-and-adapter charging 只接受 on 或 off")
-            }
-            switch args[i] {
-            case "on": a = true
-            case "off": a = false
-            default: throw CLIError.invalidArgument("--battery-set-charging-and-adapter adapter 只接受 on 或 off")
-            }
-            options.batterySetChargingAndAdapter = (c, a)
-        case "--battery-maintain":
-            i += 1
-            guard i < args.count else { throw CLIError.invalidArgument("--battery-maintain 需要一个模式") }
-            guard let mode = ChargeManagementMode(rawValue: args[i]) else {
-                throw CLIError.invalidArgument("--battery-maintain 模式只接受 off|hold80|range70To80|custom")
-            }
-            let customRange: ChargeRange?
-            if mode == .custom {
-                guard i + 2 < args.count,
-                      let lower = Int(args[i + 1]),
-                      let upper = Int(args[i + 2]) else {
-                    throw CLIError.invalidArgument("--battery-maintain custom 需要 lower upper 两个整数")
-                }
-                customRange = try ChargeRange(lower: lower, upper: upper)
-                i += 2
-            } else {
-                customRange = nil
-            }
-            options.batteryMaintainSelection = try ChargeManagementSelection(mode: mode, customRange: customRange)
+            options.batteryInstallHelperUID = value
+        case "--battery-helper-status":
+            options.batteryHelperStatus = true
         case "--battery-status":
             options.batteryStatus = true
         default:
@@ -169,54 +126,24 @@ struct QuillApp {
             Foundation.exit(2)
         }
 
-        // 内部入口：由菜单栏通过 osascript 以管理员权限重入，直接写 AppleSMC 充电开关后退出。
-        if let enabled = options.batterySetCharging {
+        // 内部安装入口：只由一次性的管理员授权调用；日常 SMC 写入走 root helper。
+        if let allowedUID = options.batteryInstallHelperUID {
             do {
-                try SMCBatteryDriver().setCharging(enabled: enabled)
+                try BatteryHelperInstaller.installBundledHelperAsRoot(allowedUID: allowedUID)
                 return
             } catch {
-                fputs("写入 SMC 失败：\(error)\n", stderr)
+                fputs("安装后台电池服务失败：\(error)\n", stderr)
                 Foundation.exit(1)
             }
         }
 
-        // 内部入口：由菜单栏通过 osascript 以管理员权限重入，直接写 AppleSMC 电源输入开关后退出。
-        if let enabled = options.batterySetAdapter {
-            do {
-                try SMCBatteryDriver().setAdapter(enabled: enabled)
-                return
-            } catch {
-                fputs("写入 SMC 失败：\(error)\n", stderr)
-                Foundation.exit(1)
-            }
-        }
-
-        // 内部入口：由菜单栏通过 osascript 以管理员权限重入，直接同时写 AppleSMC 充电开关和电源输入开关后退出。
-        if let states = options.batterySetChargingAndAdapter {
-            do {
-                let driver = SMCBatteryDriver()
-                if states.adapter {
-                    try driver.setAdapter(enabled: true)
-                    try driver.setCharging(enabled: states.charging)
-                } else {
-                    try driver.setCharging(enabled: states.charging)
-                    try driver.setAdapter(enabled: false)
-                }
-                return
-            } catch {
-                fputs("写入 SMC 失败：\(error)\n", stderr)
-                Foundation.exit(1)
-            }
-        }
-
-        // 内部入口：由菜单栏通过 osascript 以管理员权限重入，一次完成 SMC 读取、策略判断和写入。
-        if let selection = options.batteryMaintainSelection {
+        // 内部/诊断入口：验证签名约束、privileged Mach service 和 helper 协议。
+        if options.batteryHelperStatus {
             let semaphore = DispatchSemaphore(value: 0)
             var result: Result<String, Error>?
             Task.detached {
                 do {
-                    let output = try await BatteryChargeController(allowPrivilegedHelper: false).maintain(selection)
-                    result = .success(output)
+                    result = .success(try await BatteryHelperIPC.call(operation: "ping"))
                 } catch {
                     result = .failure(error)
                 }
@@ -228,10 +155,10 @@ struct QuillApp {
                 print(output)
                 return
             case .failure(let error):
-                fputs("维护充电状态失败：\(error)\n", stderr)
+                fputs("后台电池服务检查失败：\(error)\n", stderr)
                 Foundation.exit(1)
             case .none:
-                fputs("维护充电状态失败：内部任务未返回\n", stderr)
+                fputs("后台电池服务检查失败：内部任务未返回\n", stderr)
                 Foundation.exit(1)
             }
         }
@@ -324,10 +251,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         // 尽力而为恢复充电与电源输入，避免异常退出后一直卡在放电状态。
-        // 不提权（此时弹 osascript 会卡主线程且体验糟糕），能写 SMC 就写。
-        let driver = SMCBatteryDriver()
-        try? driver.setCharging(enabled: true)
-        try? driver.setAdapter(enabled: true)
+        // helper 已安装时静默恢复；最多等 2 秒，避免退出被 IPC 卡住。
+        guard let selection = try? ChargeManagementSelection(mode: .off) else { return }
+        let semaphore = DispatchSemaphore(value: 0)
+        Task.detached {
+            _ = try? await BatteryHelperIPC.call(operation: "maintain", selection: selection, timeout: 1.5)
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + 2)
     }
 
     @MainActor

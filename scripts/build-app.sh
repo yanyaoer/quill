@@ -39,6 +39,19 @@ mkdir -p "$APP/Contents/MacOS"
 cp .build/release/quill "$APP/Contents/MacOS/quill"
 cp Info.plist "$APP/Contents/Info.plist"
 
+HELPER_LABEL=com.yanyao.quill.battery-helper
+HELPER_DIR="$APP/Contents/Library/PrivilegedHelperTools"
+DAEMON_DIR="$APP/Contents/Library/LaunchDaemons"
+mkdir -p "$HELPER_DIR" "$DAEMON_DIR"
+cp .build/release/quill-battery-helper "$HELPER_DIR/$HELPER_LABEL"
+cp "Resources/$HELPER_LABEL.plist" "$DAEMON_DIR/$HELPER_LABEL.plist"
+plutil -lint "$DAEMON_DIR/$HELPER_LABEL.plist" >/dev/null
+
+# Nested code must be signed before the outer app so the app seal records the exact helper.
+# The helper and app intentionally share one certificate; XPC enforces that certificate plus
+# each side's exact signing identifier, so another local process cannot issue root SMC requests.
+codesign --force --identifier "$HELPER_LABEL" --sign "${CODESIGN_ID:--}" "$HELPER_DIR/$HELPER_LABEL"
+
 codesign --force --sign "${CODESIGN_ID:--}" "$APP"
 
 echo "已生成 ${APP}（签名：${CODESIGN_ID:-ad-hoc}）"

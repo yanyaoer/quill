@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import IOKit
 
@@ -178,7 +177,8 @@ public enum BatteryChargeError: Error, CustomStringConvertible, Equatable {
     case unsupportedSMCKeys
     case invalidSMCValue(key: String)
     case privilegedHelperUnavailable
-    case privilegedCommandFailed(status: Int32, output: String)
+    case privilegedHelperSigningUnavailable
+    case privilegedHelperFailed(String)
 
     public var description: String {
         switch self {
@@ -197,53 +197,46 @@ public enum BatteryChargeError: Error, CustomStringConvertible, Equatable {
         case .invalidSMCValue(let key):
             return "AppleSMC \(key) 返回了无法解析的数据。"
         case .privilegedHelperUnavailable:
-            return "无法定位 Quill 可执行文件，不能请求管理员权限写入 SMC。"
-        case .privilegedCommandFailed(let status, let output):
-            let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
-            if detail.isEmpty {
-                return "管理员权限写入 SMC 失败（exit \(status)）。"
-            }
-            return "管理员权限写入 SMC 失败（exit \(status)）：\n\(detail)"
+            return "后台电池服务不可用。请从“充电管理”菜单安装或更新后台服务。"
+        case .privilegedHelperSigningUnavailable:
+            return "后台电池服务要求使用稳定代码签名构建 Quill；ad-hoc 签名不受支持。"
+        case .privilegedHelperFailed(let message):
+            return "后台电池服务失败：\(message)"
         }
     }
 }
 
 public struct BatteryChargeController: Sendable {
     private let driver: SMCBatteryDriver
-    private let privilegedExecutablePath: String?
     private let allowPrivilegedHelper: Bool
 
-    public init(
-        privilegedExecutablePath: String? = ProcessInfo.processInfo.arguments.first,
-        allowPrivilegedHelper: Bool = true
-    ) {
+    public init(allowPrivilegedHelper: Bool = true) {
         self.driver = SMCBatteryDriver()
-        self.privilegedExecutablePath = privilegedExecutablePath
         self.allowPrivilegedHelper = allowPrivilegedHelper
     }
 
     public func maintain(_ selection: ChargeManagementSelection) async throws -> String {
         do {
-            return try await maintainDirect(selection)
+            return try maintainDirect(selection)
         } catch let error as BatteryChargeError where allowPrivilegedHelper && error.canRetryWithPrivileges {
-            return try await runPrivilegedMaintain(selection)
+            return try await BatteryHelperIPC.call(operation: "maintain", selection: selection)
         }
     }
 
-    private func maintainDirect(_ selection: ChargeManagementSelection) async throws -> String {
+    private func maintainDirect(_ selection: ChargeManagementSelection) throws -> String {
         let snapshot = try driver.snapshot()
         let action = ChargePolicy.action(for: selection, snapshot: snapshot)
         switch action {
         case .noChange:
             return noChangeMessage(snapshot: snapshot, selection: selection)
         case .setCharging(let enabled):
-            try await setCharging(enabled: enabled)
+            try setCharging(enabled: enabled)
             return chargingMessage(enabled: enabled, percent: snapshot.percent, selection: selection)
         case .setAdapter(let enabled):
-            try await setAdapter(enabled: enabled)
+            try setAdapter(enabled: enabled)
             return adapterMessage(enabled: enabled, percent: snapshot.percent, selection: selection)
         case .setChargingAndAdapter(let chargingEnabled, let adapterEnabled):
-            try await setChargingAndAdapter(chargingEnabled: chargingEnabled, adapterEnabled: adapterEnabled)
+            try setChargingAndAdapter(chargingEnabled: chargingEnabled, adapterEnabled: adapterEnabled)
             if chargingEnabled, adapterEnabled {
                 return "电量 \(snapshot.percent)%，已恢复电源输入并恢复充电（\(selection.statusTitle)）。"
             }
@@ -254,82 +247,22 @@ public struct BatteryChargeController: Sendable {
         }
     }
 
-    public func setChargingEnabled(_ enabled: Bool) async throws -> String {
-        try await setCharging(enabled: enabled)
-        return enabled ? "已恢复充电。" : "已停止充电。"
+    private func setCharging(enabled: Bool) throws {
+        try driver.setCharging(enabled: enabled)
     }
 
-    private func setCharging(enabled: Bool) async throws {
-        do {
-            try driver.setCharging(enabled: enabled)
-        } catch let error as BatteryChargeError where allowPrivilegedHelper && error.canRetryWithPrivileges {
-            try await runPrivilegedSetCharging(enabled: enabled)
+    private func setAdapter(enabled: Bool) throws {
+        try driver.setAdapter(enabled: enabled)
+    }
+
+    private func setChargingAndAdapter(chargingEnabled: Bool, adapterEnabled: Bool) throws {
+        if adapterEnabled {
+            try driver.setAdapter(enabled: true)
+            try driver.setCharging(enabled: chargingEnabled)
+        } else {
+            try driver.setCharging(enabled: chargingEnabled)
+            try driver.setAdapter(enabled: false)
         }
-    }
-
-    private func setAdapter(enabled: Bool) async throws {
-        do {
-            try driver.setAdapter(enabled: enabled)
-        } catch let error as BatteryChargeError where allowPrivilegedHelper && error.canRetryWithPrivileges {
-            try await runPrivilegedSetAdapter(enabled: enabled)
-        }
-    }
-
-    private func setChargingAndAdapter(chargingEnabled: Bool, adapterEnabled: Bool) async throws {
-        do {
-            if adapterEnabled {
-                try driver.setAdapter(enabled: true)
-                try driver.setCharging(enabled: chargingEnabled)
-            } else {
-                try driver.setCharging(enabled: chargingEnabled)
-                try driver.setAdapter(enabled: false)
-            }
-        } catch let error as BatteryChargeError where allowPrivilegedHelper && error.canRetryWithPrivileges {
-            try await runPrivilegedSetChargingAndAdapter(chargingEnabled: chargingEnabled, adapterEnabled: adapterEnabled)
-        }
-    }
-
-    private func runPrivilegedSetChargingAndAdapter(chargingEnabled: Bool, adapterEnabled: Bool) async throws {
-        _ = try await runPrivileged(arguments: ["--battery-set-charging-and-adapter", chargingEnabled ? "on" : "off", adapterEnabled ? "on" : "off"])
-    }
-
-    private func runPrivilegedSetCharging(enabled: Bool) async throws {
-        _ = try await runPrivileged(arguments: ["--battery-set-charging", enabled ? "on" : "off"])
-    }
-
-    private func runPrivilegedSetAdapter(enabled: Bool) async throws {
-        _ = try await runPrivileged(arguments: ["--battery-set-adapter", enabled ? "on" : "off"])
-    }
-
-    private func runPrivilegedMaintain(_ selection: ChargeManagementSelection) async throws -> String {
-        let output = try await runPrivileged(arguments: privilegedMaintainArguments(for: selection))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if output.isEmpty {
-            return "管理员权限维护完成（\(selection.statusTitle)）。"
-        }
-        return output
-    }
-
-    private func privilegedMaintainArguments(for selection: ChargeManagementSelection) -> [String] {
-        switch (selection.mode, selection.target) {
-        case (.custom, .range(let range)):
-            return ["--battery-maintain", selection.mode.rawValue, String(range.lower), String(range.upper)]
-        default:
-            return ["--battery-maintain", selection.mode.rawValue]
-        }
-    }
-
-    private func runPrivileged(arguments: [String]) async throws -> String {
-        guard let executable = privilegedExecutablePath, !executable.isEmpty else {
-            throw BatteryChargeError.privilegedHelperUnavailable
-        }
-        let command = ([executable] + arguments).map(shellQuote).joined(separator: " ")
-        let script = "do shell script \(appleScriptString(command)) with administrator privileges"
-        let result = await runProcess(executable: "/usr/bin/osascript", arguments: ["-e", script], timeout: 120)
-        guard result.status == 0 else {
-            throw BatteryChargeError.privilegedCommandFailed(status: result.status, output: result.output)
-        }
-        return result.output
     }
 
     private func noChangeMessage(snapshot: BatterySnapshot, selection: ChargeManagementSelection) -> String {
@@ -631,47 +564,3 @@ private func writeBytes(_ value: [UInt8], to input: inout SMCParamStruct) {
     }
 }
 
-private func shellQuote(_ value: String) -> String {
-    "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-}
-
-private func appleScriptString(_ value: String) -> String {
-    "\"" + value
-        .replacingOccurrences(of: "\\", with: "\\\\")
-        .replacingOccurrences(of: "\"", with: "\\\"") + "\""
-}
-
-private func runProcess(executable: String, arguments: [String], timeout: TimeInterval) async -> (status: Int32, output: String) {
-    let process = Process()
-    let outPipe = Pipe()
-    let errPipe = Pipe()
-    process.executableURL = URL(fileURLWithPath: executable)
-    process.arguments = arguments
-    process.standardOutput = outPipe
-    process.standardError = errPipe
-    do {
-        try process.run()
-    } catch {
-        return (-1, error.localizedDescription)
-    }
-    let started = Date()
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-        DispatchQueue.global().async {
-            while process.isRunning && Date().timeIntervalSince(started) < timeout {
-                usleep(50_000)
-            }
-            if process.isRunning {
-                process.terminate()
-                usleep(200_000)
-                if process.isRunning {
-                    kill(process.processIdentifier, SIGKILL)
-                }
-            }
-            process.waitUntilExit()
-            continuation.resume()
-        }
-    }
-    let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-    let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-    return (process.terminationStatus, [out, err].filter { !$0.isEmpty }.joined(separator: "\n"))
-}

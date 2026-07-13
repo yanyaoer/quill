@@ -23,6 +23,11 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private let launcherHotkeyMenu = NSMenu()
     private let batteryMenu = NSMenu()
     private let batteryStatusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let batteryHelperItem = NSMenuItem(
+        title: "安装/更新静默后台服务…",
+        action: #selector(installBatteryHelperAction),
+        keyEquivalent: ""
+    )
     private let batteryController = BatteryChargeController()
     private var batteryTask: Task<Void, Never>?
     private var batteryTimer: Timer?
@@ -101,6 +106,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         let batteryItem = NSMenuItem(title: "充电管理", action: nil, keyEquivalent: "")
         batteryStatusItem.isEnabled = false
         batteryMenu.addItem(batteryStatusItem)
+        batteryHelperItem.target = self
+        batteryMenu.addItem(batteryHelperItem)
         batteryMenu.addItem(.separator())
         for mode in ChargeManagementMode.allCases {
             let item = NSMenuItem(title: mode.menuTitle, action: #selector(pickBatteryChargeMode(_:)), keyEquivalent: "")
@@ -261,23 +268,61 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     @objc private func pickBatteryChargeMode(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let mode = ChargeManagementMode(rawValue: raw) else { return }
-        if mode == .custom {
-            promptBatteryCustomRange()
-            return
+        ensureBatteryHelper { [weak self] in
+            guard let self else { return }
+            if mode == .custom {
+                promptBatteryCustomRange()
+                return
+            }
+            do {
+                _ = try ChargeManagementSelection(mode: mode, customRange: Settings.batteryChargeCustomRange)
+                Settings.batteryChargeMode = mode
+                syncBatteryChargeManagement(showErrors: true, restoreWhenOff: mode == .off)
+            } catch {
+                showBatteryError(error)
+            }
         }
-        do {
-            _ = try ChargeManagementSelection(mode: mode, customRange: Settings.batteryChargeCustomRange)
-            Settings.batteryChargeMode = mode
-            syncBatteryChargeManagement(showErrors: true, restoreWhenOff: mode == .off)
-        } catch {
-            showBatteryError(error)
+    }
+
+    @objc private func installBatteryHelperAction() {
+        ensureBatteryHelper(forceInstall: true) {}
+    }
+
+    private func ensureBatteryHelper(
+        forceInstall: Bool = false,
+        then action: @escaping @MainActor () -> Void
+    ) {
+        Task { @MainActor in
+            if !forceInstall, await BatteryHelperInstaller.isAvailable() {
+                action()
+                return
+            }
+
+            let alert = NSAlert()
+            alert.messageText = "启用静默电池调整"
+            alert.informativeText = "Quill 需要一次性安装受限的后台电池服务。安装时会要求管理员密码；之后每分钟的电池检查和 SMC 调整都在后台静默完成。"
+            alert.addButton(withTitle: forceInstall ? "安装/更新" : "安装")
+            alert.addButton(withTitle: "取消")
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+            do {
+                batteryStatusItem.title = "当前：正在安装后台服务…"
+                try await BatteryHelperInstaller.install()
+                lastPrivilegeFailTime = nil
+                action()
+                updateBatteryMenuState()
+            } catch {
+                showBatteryError(error)
+                updateBatteryMenuState()
+            }
         }
     }
 
     private func promptBatteryCustomRange() {
         let alert = NSAlert()
         alert.messageText = "自定义充电范围"
-        alert.informativeText = "Quill 会直接读写 AppleSMC 充电控制 key；范围下限必须小于上限，且均在 10–100%。写入 SMC 需要管理员权限。"
+        alert.informativeText = "后台电池服务会读写 AppleSMC 充电控制 key；范围下限必须小于上限，且均在 10–100%。"
         let lowerField = NSTextField(frame: NSRect(x: 0, y: 0, width: 80, height: 24))
         lowerField.stringValue = String(Settings.batteryChargeLowerLimit)
         let upperField = NSTextField(frame: NSRect(x: 0, y: 0, width: 80, height: 24))
@@ -364,8 +409,15 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
                 batteryStatusItem.title = "当前：\(output)"
             } catch {
                 guard !Task.isCancelled else { return }
-                if let chargeError = error as? BatteryChargeError, case .privilegedCommandFailed = chargeError {
-                    lastPrivilegeFailTime = Date()
+                if let chargeError = error as? BatteryChargeError {
+                    switch chargeError {
+                    case .privilegedHelperUnavailable,
+                         .privilegedHelperSigningUnavailable,
+                         .privilegedHelperFailed:
+                        lastPrivilegeFailTime = Date()
+                    default:
+                        break
+                    }
                 }
                 if showErrors {
                     showBatteryError(error)
