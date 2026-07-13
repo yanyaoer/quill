@@ -172,4 +172,35 @@ final class ClipboardTextSanitizerTests: XCTestCase {
         let text = "a\0b\u{7F}c\td\re\r\nf\n"
         XCTAssertEqual(ClipboardTextSanitizer.sanitize(text), "abc\td\ne\nf\n")
     }
+
+    func testStrayEscapeDropsItselfWithoutEatingFollowingText() {
+        // 旧实现把 ESC+任意字符当两字符序列整对吞掉："\e orch" 粘贴出来变 "rch"。
+        XCTAssertEqual(ClipboardTextSanitizer.sanitize("\u{1B}orch decision"), "orch decision")
+        XCTAssertEqual(ClipboardTextSanitizer.sanitize("\u{1B}"), "")
+        XCTAssertEqual(ClipboardTextSanitizer.sanitize("a\u{1B}\u{1B}b"), "ab")
+    }
+
+    func testUnterminatedSequenceOnlyDropsIntroducer() {
+        // OSC 缺 BEL/ST 终止符：旧实现吞到文末，正文全丢。
+        XCTAssertEqual(ClipboardTextSanitizer.sanitize("\u{1B}]8;;https://x rest"), "]8;;https://x rest")
+        // CSI 中途出现非参数字节（中文）即判非序列，只丢 ESC。
+        XCTAssertEqual(ClipboardTextSanitizer.sanitize("\u{1B}[31中文"), "[31中文")
+        // ␛ 形态判非序列时连 ␛ 一起保留（它是可见字符）。
+        XCTAssertEqual(ClipboardTextSanitizer.sanitize("\u{241B}[31"), "\u{241B}[31")
+    }
+
+    func testC1ControlsDropWithoutSwallowingText() {
+        // C1 CSI/OSC 在 UTF-8 文本里是乱码残片：旧实现按活序列吞后文（0x9D 无终止符时吞到文末）。
+        XCTAssertEqual(ClipboardTextSanitizer.sanitize("a\u{9B}orch b"), "aorch b")
+        XCTAssertEqual(ClipboardTextSanitizer.sanitize("a\u{9D}rest of text"), "arest of text")
+    }
+
+    func testNormalizesNoBreakSpaceFromTUIPrompts() {
+        // 从 tmux 里框选 claude code 等 TUI 的「❯ 」提示行，❯ 后是 nbsp（U+00A0）；
+        // 粘贴回 shell 时 nbsp 不分词，命令粘连报 Unknown command。
+        XCTAssertEqual(
+            ClipboardTextSanitizer.sanitize("\u{276F}\u{A0}orch crocs-review https://example.com"),
+            "\u{276F} orch crocs-review https://example.com"
+        )
+    }
 }
