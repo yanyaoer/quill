@@ -93,6 +93,7 @@ final class CapsuleController {
     private let waveform: WaveformView
     private let label: NSTextField
     private var visible = false
+    private var generation: UInt64 = 0
 
     init() {
         let initialWidth = hPadding + waveformWidth + spacing + minTextWidth + hPadding
@@ -162,7 +163,13 @@ final class CapsuleController {
         panel.contentView = effect
     }
 
-    func show() {
+    func beginSession() -> UInt64 {
+        generation &+= 1
+        return generation
+    }
+
+    func show(session token: UInt64) {
+        guard token == generation else { return }
         label.stringValue = ""
         waveform.latestLevel = 0
         let width = panelWidth(for: "")
@@ -196,11 +203,13 @@ final class CapsuleController {
         }
     }
 
-    func updateLevel(_ level: Float) {
+    func updateLevel(_ level: Float, session token: UInt64) {
+        guard token == generation else { return }
         waveform.latestLevel = level
     }
 
-    func updateText(_ text: String) {
+    func updateText(_ text: String, session token: UInt64) {
+        guard token == generation else { return }
         label.stringValue = text
         guard visible else { return }
         let width = panelWidth(for: text)
@@ -214,7 +223,12 @@ final class CapsuleController {
         }
     }
 
-    func hide() {
+    func hide(session token: UInt64) {
+        guard token == generation else { return }
+        hide()
+    }
+
+    private func hide() {
         guard visible else { return }
         visible = false
         waveform.stopAnimating()
