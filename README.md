@@ -119,6 +119,8 @@ helper 只接受固定的 `ping` / `maintain` 请求，不执行任意命令；X
 - **Chrome (debug)**：以 `--remote-debugging-port=9222` 启动 Chrome；
 - **快捷指令**：`/usr/bin/shortcuts` 列出/运行，不可用时回退 Shortcuts Events AppleScript（首次触发「自动化」授权弹窗）；
 - **pass 密码库**：列出 `~/.password-store`（或 `PASSWORD_STORE_DIR`）条目；选中后只显示字段名（Username / Password / OTP），回车把值复制到剪贴板。`pass`/`gpg`/`fd` 可用时优先调用，缺失时进程内兜底（含 otpauth:// TOTP 生成）。
+- **实时计算**：输入 `calc 1+2`，搜索框内联补全 `=3`；支持 `+ - * / % ^`、括号、科学计数法与 `pi/e`。`calc 100 USD to CNY` 会从 Frankfurter 获取最新汇率后内联显示结果；
+- **英译中**：输入 `translate what you want to do`，通过 `deeplx.mingming.dev` 返回内联译文。计算/翻译结果均可按回车复制。
 
 **键盘**：输入即过滤；`↓` 进候选（`↑` 落到最后一个）；回车执行/复制；`ESC` 或失焦收起。
 

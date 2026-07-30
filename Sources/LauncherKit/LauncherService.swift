@@ -15,6 +15,7 @@ public actor LauncherService {
     private let index: Index
     private let sources: [any CandidateSource]
     private let cacheDuration: TimeInterval
+    private let commands = LauncherCommandService()
     private var cached: [Candidate] = []
     private var loadedFromDisk = false
     // actor 可重入：refresh 在 await source.fetch() 挂起期间可能被再次触发，
@@ -83,6 +84,14 @@ public actor LauncherService {
     public nonisolated func performPassField(_ field: PassField) -> ActionOutcome {
         ActionRunner.copyToClipboard(field.value, concealed: true)
         return .dismiss
+    }
+
+    public func resolve(_ command: LauncherCommand) async throws -> LauncherCommandOutput {
+        try await commands.resolve(command)
+    }
+
+    public nonisolated func copyCommandOutput(_ output: LauncherCommandOutput) {
+        ActionRunner.copyToClipboard(output.copyText)
     }
 
     public func recordUse(_ candidate: Candidate) {

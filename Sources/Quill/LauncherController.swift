@@ -79,6 +79,7 @@ final class LauncherController: NSObject, NSWindowDelegate {
     func hide() {
         guard panel.isVisible else { return }
         panel.orderOut(nil)
+        controller.cancelPendingCommand()
         if NSApp.isActive {
             // 走了激活降级路径：把前台还给唤起前的 app；豁免路径下原 app 一直 active。
             previousApp?.activate()

@@ -28,6 +28,11 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     private var allClipboardItems: [ClipboardItemSummary] = []
     private var clipboardRows: [ClipboardItemSummary] = []
     private var refreshTask: Task<Void, Never>?
+    private var commandTask: Task<Void, Never>?
+    private var activeCommandQuery: String?
+    private var commandOutput: LauncherCommandOutput?
+    private var commandStatus = ""
+    private var commandGeneration = 0
     /// 每次 prepareForShow 递增；execute 的异步结果凭它丢弃过期 UI 回写
     /// （如 pass 解密期间用户已切到剪贴板模式或重开面板）。
     private var showGeneration = 0
@@ -40,6 +45,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     var setSuppressHideOnResignKey: ((Bool) -> Void)?
 
     private let searchContainer = NSView(frame: .zero)
+    private let shadowLabel = NSTextField(labelWithString: "")
     private let searchField = LauncherSearchField(frame: .zero)
     private let tableView = NSTableView(frame: .zero)
     private let scrollView = NSScrollView(frame: .zero)
@@ -75,6 +81,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     func prepareForShow(mode: LauncherMode = .main) {
         // 连开快关/切模式时旧加载任务先取消，避免其迟到的快照/状态文本覆盖新一轮界面。
         refreshTask?.cancel()
+        resetCommand()
         showGeneration += 1
         searchField.stringValue = ""
 
@@ -121,16 +128,30 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         }
     }
 
+    func cancelPendingCommand() {
+        resetCommand()
+    }
+
     private func applyFilter(_ query: String) {
         switch uiState {
         case .main:
-            filteredItems = Matcher.rank(snapshot.candidates, query: query, frecency: snapshot.frecency)
+            if let command = LauncherCommand.parse(query) {
+                filteredItems = []
+                updateCommand(command, rawQuery: query)
+            } else {
+                let hadCommand = activeCommandQuery != nil
+                resetCommand()
+                if hadCommand { statusLabel.stringValue = "" }
+                filteredItems = Matcher.rank(snapshot.candidates, query: query, frecency: snapshot.frecency)
+            }
         case .passFields(let passName, let fields):
+            resetCommand()
             let items = fields.map {
                 Candidate(kind: .pass, title: $0.title, subtitle: passName, value: $0.title, source: "pass-field", sourceID: $0.title)
             }
             filteredItems = Matcher.rank(items, query: query)
         case .clipboard:
+            resetCommand()
             pendingClearUnpinned = false   // 任何键入/重载都取消清空确认
             let trimmed = query.trimmingCharacters(in: .whitespaces)
             clipboardRows = trimmed.isEmpty
@@ -139,6 +160,111 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         }
         tableView.reloadData()
         selectFirstRow()
+    }
+
+    private func updateCommand(_ command: LauncherCommand, rawQuery: String) {
+        if activeCommandQuery == rawQuery {
+            statusLabel.stringValue = commandStatus
+            return
+        }
+
+        commandTask?.cancel()
+        commandGeneration += 1
+        let generation = commandGeneration
+        activeCommandQuery = rawQuery
+        commandOutput = nil
+        updateShadow(query: rawQuery, output: nil)
+
+        switch command {
+        case .calculate(let expression) where expression.isEmpty:
+            setCommandStatus("用法：calc 1+2 · calc 100 USD to CNY")
+            return
+        case .translate(let text) where text.isEmpty:
+            setCommandStatus("用法：translate what you want to do（英译中）")
+            return
+        default:
+            break
+        }
+
+        if let output = LauncherCommandService.immediateOutput(for: command) {
+            applyCommandOutput(output, query: rawQuery, generation: generation)
+            return
+        }
+
+        let debounce: UInt64
+        switch command {
+        case .calculate:
+            setCommandStatus("正在计算…")
+            debounce = 120_000_000
+        case .translate:
+            setCommandStatus("正在翻译…")
+            debounce = 350_000_000
+        }
+
+        commandTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: debounce)
+                guard !Task.isCancelled, let self else { return }
+                let output = try await self.service.resolve(command)
+                guard !Task.isCancelled else { return }
+                self.applyCommandOutput(output, query: rawQuery, generation: generation)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, self.commandGeneration == generation else { return }
+                self.commandOutput = nil
+                self.updateShadow(query: rawQuery, output: nil)
+                self.setCommandStatus(error.localizedDescription)
+            }
+        }
+    }
+
+    private func applyCommandOutput(_ output: LauncherCommandOutput, query: String, generation: Int) {
+        guard commandGeneration == generation, activeCommandQuery == query else { return }
+        commandOutput = output
+        updateShadow(query: query, output: output)
+        setCommandStatus("↵ 复制结果")
+    }
+
+    private func setCommandStatus(_ status: String) {
+        commandStatus = status
+        statusLabel.stringValue = status
+    }
+
+    private func resetCommand() {
+        commandTask?.cancel()
+        commandTask = nil
+        commandGeneration += 1
+        activeCommandQuery = nil
+        commandOutput = nil
+        commandStatus = ""
+        updateShadow(query: "", output: nil)
+    }
+
+    private func updateShadow(query: String, output: LauncherCommandOutput?) {
+        guard let output else {
+            shadowLabel.attributedStringValue = NSAttributedString(string: "")
+            shadowLabel.isHidden = true
+            return
+        }
+        let display = output.display
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+        let font = NSFont.systemFont(ofSize: 26, weight: .regular)
+        let text = NSMutableAttributedString(
+            string: query,
+            attributes: [.font: font, .foregroundColor: NSColor.clear]
+        )
+        text.append(NSAttributedString(
+            string: " =\(display)",
+            attributes: [
+                .font: font,
+                .foregroundColor: NSColor(calibratedWhite: 0.58, alpha: 1)
+            ]
+        ))
+        shadowLabel.attributedStringValue = text
+        shadowLabel.isHidden = false
     }
 
     /// 当前模式下的列表行数（clipboard 模式不复用 filteredItems，避免把历史塞进 Candidate 模型）。
@@ -150,6 +276,14 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     // MARK: 执行
 
     @objc private func activateSelected() {
+        if case .main = uiState,
+           activeCommandQuery == searchField.stringValue,
+           let commandOutput {
+            service.copyCommandOutput(commandOutput)
+            onDismiss?()
+            return
+        }
+
         let row = tableView.selectedRow
         guard row >= 0, row < rowCount else { return }
 
@@ -230,6 +364,12 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
             self?.handleNavigationKey(event) ?? false
         }
 
+        shadowLabel.translatesAutoresizingMaskIntoConstraints = false
+        shadowLabel.font = NSFont.systemFont(ofSize: 26, weight: .regular)
+        shadowLabel.lineBreakMode = .byClipping
+        shadowLabel.isHidden = true
+
+        searchContainer.addSubview(shadowLabel)
         searchContainer.addSubview(searchField)
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("main"))
@@ -276,6 +416,11 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
             searchField.trailingAnchor.constraint(equalTo: searchContainer.trailingAnchor, constant: -18),
             searchField.centerYAnchor.constraint(equalTo: searchContainer.centerYAnchor),
             searchField.heightAnchor.constraint(equalToConstant: 44),
+
+            shadowLabel.leadingAnchor.constraint(equalTo: searchField.leadingAnchor),
+            shadowLabel.trailingAnchor.constraint(equalTo: searchField.trailingAnchor),
+            shadowLabel.centerYAnchor.constraint(equalTo: searchField.centerYAnchor),
+            shadowLabel.heightAnchor.constraint(equalTo: searchField.heightAnchor),
 
             scrollView.topAnchor.constraint(equalTo: searchContainer.bottomAnchor, constant: 14),
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
