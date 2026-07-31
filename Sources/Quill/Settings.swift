@@ -1,5 +1,6 @@
 import Foundation
 import BatteryKit
+import Darwin
 import Security
 
 // MARK: - Settings
@@ -219,6 +220,21 @@ enum Settings {
 /// GUI 进程的环境在生命周期内不变，查一次即可；改了 shell 环境需重启应用生效。
 private final class EnvKeyCache: @unchecked Sendable {
     static let shared = EnvKeyCache()
+    private static let loginShell: String = {
+        if let account = getpwuid(getuid()), let rawShell = account.pointee.pw_shell {
+            let shell = String(cString: rawShell)
+            if shell.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: shell) {
+                return shell
+            }
+        }
+        if let shell = ProcessInfo.processInfo.environment["SHELL"],
+           shell.hasPrefix("/"),
+           FileManager.default.isExecutableFile(atPath: shell) {
+            return shell
+        }
+        return "/bin/zsh"
+    }()
+
     private var cache: [String: String] = [:]
     private let lock = NSLock()
 
@@ -241,7 +257,9 @@ private final class EnvKeyCache: @unchecked Sendable {
     private func queryLoginShell(_ name: String) -> String {
         let process = Process()
         let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        // 账户记录才是 login shell 的权威来源；Finder/终端启动时继承的 $SHELL
+        // 可能不同。-l -c 与 printf 语法在 fish/zsh/bash 下均成立。
+        process.executableURL = URL(fileURLWithPath: Self.loginShell)
         process.arguments = ["-l", "-c", "printf %s \"$\(name)\""]
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
