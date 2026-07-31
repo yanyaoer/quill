@@ -306,7 +306,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let launcherHotkeys = LauncherHotkeyCenter()
         self.launcherHotkeys = launcherHotkeys
         launcherHotkeys.onFire = { [weak monitor] in
-            // 录音持键中（默认右 Cmd）敲 Space 也会命中 ⌘Space：录音优先，忽略启动器。
+            // 录音持键中（默认右 Cmd）敲 Space 也会命中 ⌘Space：该 keyDown 已作为
+            // 组合键取消了录音，启动器也不弹出——需松开后重按 ⌘Space。
             guard monitor?.isDictationKeyHeld != true else { return }
             Task { @MainActor in launcher.toggle() }
         }
@@ -345,9 +346,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         )
         self.daemon = daemon
-        monitor.onCancelKeystroke = { [weak daemon] in
+        monitor.onCancelKeystroke = { [weak daemon] reason in
             guard let daemon else { return }
-            Task { await daemon.cancelCurrent() }
+            Task { await daemon.cancelCurrent(reason: reason) }
         }
 
         Task { await daemon.run(events: monitor.events) }

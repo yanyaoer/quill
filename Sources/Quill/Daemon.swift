@@ -46,8 +46,8 @@ actor DictationDaemon {
                 await startSession()
             case .released(let shiftSeen):
                 await finishSession(shiftSeen: shiftSeen)
-            case .cancelled:
-                await cancelCurrent()
+            case .cancelled(let reason):
+                await cancelCurrent(reason: reason)
             }
         }
     }
@@ -105,15 +105,15 @@ actor DictationDaemon {
         }
     }
 
-    /// ESC 取消：录音中直接丢弃会话；松开后仍在 ASR/纠错/backend/paste 的处理阶段，
-    /// 也立即收起胶囊并阻止后续粘贴。session.cancel() 会打断 SpeechAnalyzer。
-    func cancelCurrent() async {
+    /// 取消（ESC / 持键组合键）：录音中直接丢弃会话；松开后仍在 ASR/纠错/backend/paste
+    /// 的处理阶段，也立即收起胶囊并阻止后续粘贴。session.cancel() 会打断 SpeechAnalyzer。
+    func cancelCurrent(reason: String) async {
         if let active = startingSession {
             let token = startingCapsuleToken
             startingSession = nil
             startingCapsuleToken = nil
             active.cancel()
-            print("[dictation] 已取消录音启动（ESC）")
+            print("[dictation] 已取消录音启动（\(reason)）")
             onState(.idle)
             if let token {
                 await capsule.hide(session: token)
@@ -125,7 +125,7 @@ actor DictationDaemon {
             session = nil
             sessionCapsuleToken = nil
             active.cancel()
-            print("[dictation] 已取消录音（ESC）")
+            print("[dictation] 已取消录音（\(reason)）")
             onState(.idle)
             if let token {
                 await capsule.hide(session: token)
@@ -137,7 +137,7 @@ actor DictationDaemon {
         processingSession = nil
         processingCapsuleToken = nil
         active.cancel()
-        print("[dictation] 已取消处理（ESC）")
+        print("[dictation] 已取消处理（\(reason)）")
         onState(.idle)
         if let token {
             await capsule.hide(session: token)

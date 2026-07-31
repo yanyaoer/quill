@@ -177,8 +177,9 @@ enum HotkeyEvent: Sendable {
     case pressed(at: Date)
     /// released 自带本次会话是否出现过 Shift，消费方无需回读监视器状态。
     case released(shiftSeen: Bool)
-    /// 录音中按 ESC：丢弃会话，不识别、不粘贴。随后的 released 由 daemon 的 session 守卫吞掉。
-    case cancelled
+    /// 丢弃会话，不识别、不粘贴（录音中按 ESC，或持键中打出组合键）。
+    /// 随后的 released 由 daemon 的 session 守卫吞掉。reason 仅用于日志。
+    case cancelled(reason: String)
 }
 
 /// 按/松事件写入单一 AsyncStream，由 DictationDaemon 内一个 task 顺序消费——
@@ -203,8 +204,9 @@ final class HotkeyMonitor {
     /// 从轮询的最差 500ms 压到 ~150ms。注入方负责 hop 到 @MainActor。
     /// 键码是位置码（ANSI 布局的 C/X），Dvorak 等布局命不中也无妨——轮询兜底。
     var onCopyKeystroke: (() -> Void)?
-    /// 胶囊仍在处理但主修饰键已松开时，ESC 也应能取消当前听写链路。
-    var onCancelKeystroke: (() -> Void)?
+    /// 带外取消通道：stream 消费方在录音启动/处理阶段被 await 占住时 .cancelled
+    /// 只会排队，ESC 或持键组合键需经此立即打断当前听写链路。参数为日志用的取消原因。
+    var onCancelKeystroke: ((String) -> Void)?
     /// 听写热键是否按住（主线程访问）。默认右 Cmd 与 ⌘Space 组合冲突：
     /// 录音持键中再敲 Space 会命中 Carbon 热键，装配层据此短路启动器。
     var isDictationKeyHeld: Bool { isHeld }
@@ -283,7 +285,17 @@ final class HotkeyMonitor {
         }
 
         if type == .keyDown || type == .keyUp {
-            switch CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode)) {
+            let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+            // 听写持键中敲下任何普通键 = 用户在打快捷键（⌘C/⌘Tab…）而非听写：
+            // 静默丢弃本次会话，事件原样放行让快捷键生效。修饰键只发 flagsChanged，
+            // Shift（+听写=翻译）天然豁免；ESC 走下方吞键取消路径。autorepeat 不
+            // 豁免（持键前就按住的键继续连发同样不是听写）；无会话时 cancel 为
+            // no-op，重复触发无害。
+            if type == .keyDown, isHeld, keyCode != 53 {
+                continuation.yield(.cancelled(reason: "组合键"))
+                onCancelKeystroke?("组合键")
+            }
+            switch keyCode {
             case 53:
                 // ESC 取消录音或仍显示胶囊的处理阶段。录音期间修饰键必然按住；
                 // 松开后的 processing 阶段由 daemon 显式 arm，避免平时吞掉前台 app 的 ESC。
@@ -295,8 +307,8 @@ final class HotkeyMonitor {
                         return true
                     case .swallow(let dispatchCancel):
                         if dispatchCancel {
-                            continuation.yield(.cancelled)
-                            onCancelKeystroke?()
+                            continuation.yield(.cancelled(reason: "ESC"))
+                            onCancelKeystroke?("ESC")
                         }
                         return false
                     }
