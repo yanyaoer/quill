@@ -38,6 +38,9 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     private var showGeneration = 0
     /// ⌥⌘⌫ 清空的两段确认标记；键入/重开面板即取消。
     private var pendingClearUnpinned = false
+    /// Ctrl+J/Ctrl+M 会被 Cocoa 映射为 insertNewline。必须等对应 keyUp 仍由面板
+    /// 消费后再收窗，否则 tmux extended-keys 会在终端留下 `[27;5;106~` 一类残片。
+    private var pendingActivationKeyCode: UInt16?
 
     /// 收窗回调，由 LauncherController 注入。
     var onDismiss: (() -> Void)?
@@ -82,6 +85,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         // 连开快关/切模式时旧加载任务先取消，避免其迟到的快照/状态文本覆盖新一轮界面。
         refreshTask?.cancel()
         resetCommand()
+        pendingActivationKeyCode = nil
         showGeneration += 1
         searchField.stringValue = ""
 
@@ -129,6 +133,7 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
     }
 
     func cancelPendingCommand() {
+        pendingActivationKeyCode = nil
         resetCommand()
     }
 
@@ -486,6 +491,16 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let chars = event.charactersIgnoringModifiers?.lowercased()
 
+        // Cocoa 把 Ctrl+J/Ctrl+M 映射为 insertNewline。这里先于 field editor 消费
+        // keyDown，并保持面板打开到匹配的 keyUp；否则终端恢复焦点后，tmux
+        // extended-keys 可能把按键打印成 `[27;5;106~` / `[27;5;109~`。
+        if flags.contains(.control),
+           !flags.contains(.command), !flags.contains(.option), !flags.contains(.shift),
+           event.keyCode == 38 || event.keyCode == 46 {   // J / M
+            pendingActivationKeyCode = event.keyCode
+            return true
+        }
+
         if event.keyCode == 51, flags.contains(.option) {   // 51 = Delete(⌫)
             if flags.contains(.command) {
                 clearUnpinnedRequested()
@@ -504,6 +519,14 @@ final class LauncherViewController: NSViewController, NSTableViewDataSource, NST
             return true
         }
         return false
+    }
+
+    /// Ctrl+J/Ctrl+M 选择时延迟到 keyUp：消费完整按键对，再执行原动作。
+    func handlePanelKeyUp(_ event: NSEvent) -> Bool {
+        guard event.keyCode == pendingActivationKeyCode else { return false }
+        pendingActivationKeyCode = nil
+        activateSelected()
+        return true
     }
 
     /// 重载剪贴板数据并尽量恢复选中：优先按 id 追踪（置顶/取消会挪位置），

@@ -26,9 +26,11 @@ final class LauncherPanel: NSPanel {
     /// field editor 当作字符输入（⌥P → π），到不了 doCommandBy/keyDown，
     /// 只能在 sendEvent 拦。返回 true 表示已消费。
     var onKeyDown: ((NSEvent) -> Bool)?
+    var onKeyUp: ((NSEvent) -> Bool)?
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, onKeyDown?(event) == true { return }
+        if event.type == .keyUp, onKeyUp?(event) == true { return }
         super.sendEvent(event)
     }
 }
