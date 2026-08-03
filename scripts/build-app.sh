@@ -33,11 +33,38 @@ fi
 
 swift build -c release
 
+# SwiftPM 不直接产出 .appex；使用同一 Swift toolchain 编译 Safari Web Extension
+# 的原生消息处理器，并以 NSExtensionMain 作为入口。
+EXTENSION_BUILD=.build/quill-safari-extension
+rm -rf "$EXTENSION_BUILD"
+mkdir -p "$EXTENSION_BUILD"
+xcrun swiftc \
+  -O \
+  -parse-as-library \
+  -application-extension \
+  -module-name QuillSafariExtension \
+  -framework AppKit \
+  -framework SafariServices \
+  Sources/QuillCore/BiliURL.swift \
+  Sources/QuillSafariExtension/SafariWebExtensionHandler.swift \
+  -emit-executable \
+  -Xlinker -e -Xlinker _NSExtensionMain \
+  -o "$EXTENSION_BUILD/QuillSafariExtension"
+
 APP=dist/Quill.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp .build/release/quill "$APP/Contents/MacOS/quill"
 cp Info.plist "$APP/Contents/Info.plist"
+
+EXTENSION_ID=com.yanyao.quill.SafariExtension
+EXTENSION_DIR="$APP/Contents/PlugIns/QuillSafariExtension.appex/Contents"
+mkdir -p "$EXTENSION_DIR/MacOS" "$EXTENSION_DIR/Resources"
+cp "$EXTENSION_BUILD/QuillSafariExtension" "$EXTENSION_DIR/MacOS/QuillSafariExtension"
+cp SafariExtension/Info.plist "$EXTENSION_DIR/Info.plist"
+cp SafariExtension/Resources/manifest.json SafariExtension/Resources/background.js "$EXTENSION_DIR/Resources/"
+plutil -lint "$EXTENSION_DIR/Info.plist" >/dev/null
+jq -e . "$EXTENSION_DIR/Resources/manifest.json" >/dev/null
 
 HELPER_LABEL=com.yanyao.quill.battery-helper
 HELPER_DIR="$APP/Contents/Library/PrivilegedHelperTools"
@@ -47,12 +74,18 @@ cp .build/release/quill-battery-helper "$HELPER_DIR/$HELPER_LABEL"
 cp "Resources/$HELPER_LABEL.plist" "$DAEMON_DIR/$HELPER_LABEL.plist"
 plutil -lint "$DAEMON_DIR/$HELPER_LABEL.plist" >/dev/null
 
-# Nested code must be signed before the outer app so the app seal records the exact helper.
-# The helper and app intentionally share one certificate; XPC enforces that certificate plus
-# each side's exact signing identifier, so another local process cannot issue root SMC requests.
+# Nested code must be signed before the outer app so the app seal records the exact helper
+# and Safari extension. The helper and app intentionally share one certificate; XPC enforces
+# that certificate plus each side's exact signing identifier.
+codesign --force \
+  --options runtime \
+  --identifier "$EXTENSION_ID" \
+  --entitlements SafariExtension/QuillSafariExtension.entitlements \
+  --sign "${CODESIGN_ID:--}" \
+  "$APP/Contents/PlugIns/QuillSafariExtension.appex"
 codesign --force --identifier "$HELPER_LABEL" --sign "${CODESIGN_ID:--}" "$HELPER_DIR/$HELPER_LABEL"
 
-codesign --force --sign "${CODESIGN_ID:--}" "$APP"
+codesign --force --options runtime --sign "${CODESIGN_ID:--}" "$APP"
 
 echo "已生成 ${APP}（签名：${CODESIGN_ID:-ad-hoc}）"
 
@@ -69,9 +102,17 @@ if [[ "$INSTALL" == "1" ]]; then
     echo "错误：旧实例 5s 内未退出，放弃安装（pgrep -fl quill 排查）。" >&2
     exit 1
   fi
-  ditto "$APP" /Applications/Quill.app
+  # 先复制完整 bundle 再替换，避免 ditto 原地更新时 Safari/Launch Services
+  # 看见资源与签名不一致的中间状态。
+  INSTALL_TMP="/Applications/.Quill.app.install.$$"
+  rm -rf "$INSTALL_TMP"
+  ditto "$APP" "$INSTALL_TMP"
+  rm -rf /Applications/Quill.app
+  mv "$INSTALL_TMP" /Applications/Quill.app
+  /usr/bin/pluginkit -a /Applications/Quill.app/Contents/PlugIns/QuillSafariExtension.appex
   open /Applications/Quill.app
   echo "已安装并启动 /Applications/Quill.app"
+  echo "首次使用：Safari → 设置 → 扩展 → 启用『Quill Bili 播放』。"
 else
   echo "安装：ditto ${APP} /Applications/Quill.app && open /Applications/Quill.app（或直接加 --install）"
 fi
