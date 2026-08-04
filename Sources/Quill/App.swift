@@ -249,12 +249,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls {
-            BiliPlayback.handle(url)
-        }
-    }
-
     func applicationWillTerminate(_ notification: Notification) {
         // 尽力而为恢复充电与电源输入，避免异常退出后一直卡在放电状态。
         // helper 已安装时静默恢复；最多等 2 秒，避免退出被 IPC 卡住。

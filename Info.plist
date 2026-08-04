@@ -19,20 +19,6 @@
   <!-- 菜单栏应用：不显示 Dock 图标（等价 .accessory activation policy）。 -->
   <key>LSUIElement</key>
   <true/>
-  <!-- Safari 扩展只把已校验的 Bilibili 链接交回非沙盒宿主执行。 -->
-  <key>CFBundleURLTypes</key>
-  <array>
-    <dict>
-      <key>CFBundleTypeRole</key>
-      <string>Viewer</string>
-      <key>CFBundleURLName</key>
-      <string>com.yanyao.quill.bili</string>
-      <key>CFBundleURLSchemes</key>
-      <array>
-        <string>quill-bili</string>
-      </array>
-    </dict>
-  </array>
   <key>NSMicrophoneUsageDescription</key>
   <string>Quill 需要麦克风权限来录音听写。</string>
   <key>NSSpeechRecognitionUsageDescription</key>

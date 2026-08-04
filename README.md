@@ -56,17 +56,6 @@ CODESIGN_ID="Quill Dev" ./scripts/build-app.sh --install
 2. 到 系统设置 → 隐私与安全性 → 辅助功能 勾选 Quill（菜单栏状态行会提示，授权后自动就绪，无需重启应用）；
 3. 菜单栏 → 勾选「登录时启动」（`SMAppService`，系统设置 → 通用 → 登录项 可见）。
 4. 如需充电管理，选择任一充电模式并按提示一次性安装后台服务；以后调整不会再弹管理员密码。
-5. 如需 Safari 一级右键菜单，重启 Safari 后到 Safari → 设置 → 扩展，启用「Quill Bili 播放」。
-
-### Safari：右键播放 Bilibili 链接
-
-Quill.app 内置最小权限 Safari Web Extension。启用后，在 Bilibili 或 `b23.tv` 链接上右键会直接显示一级菜单「Bili 播放」。扩展只申请 `contextMenus` 和 `nativeMessaging`，不申请网页读取权限；链接会在扩展与 Quill 两端分别校验，然后由 Quill 以单个参数直接执行以下首个可用文件，不做 shell 命令拼接：
-
-1. `~/mi/dotfiles/macos/bin/bili`
-2. `/opt/homebrew/bin/bili`
-3. `/usr/local/bin/bili`
-
-Safari 不会自动启用新扩展。使用自签名或 ad-hoc 构建时，还需在 Safari 的「开发」菜单勾选「允许未签名扩展」；该选项可能在 Safari 重启后复位。Apple Development/Developer ID 签名则不需要这一步。
 
 ### 签名与授权稳定性（重要）
 
